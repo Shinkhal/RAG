@@ -49,6 +49,7 @@ def storage_metadata_from_upload_response(
         "asset_id": response.get("asset_id"),
         "version": response.get("version"),
         "resource_type": response.get("resource_type", "raw"),
+        "type": response.get("type", "upload"),
         "format": response.get("format"),
         "secure_url": response.get("secure_url"),
         "url": response.get("url"),
@@ -86,6 +87,7 @@ class CloudinaryStorageClient:
             return uploader.upload(
                 payload,
                 resource_type="raw",
+                type="authenticated",
                 folder=folder,
                 public_id=document_id,
                 use_filename=False,
@@ -95,6 +97,7 @@ class CloudinaryStorageClient:
             )
 
         response = await asyncio.to_thread(_upload)
+        response.setdefault("type", "authenticated")
         return storage_metadata_from_upload_response(
             response,
             user_id=user_id,
@@ -118,14 +121,30 @@ class CloudinaryStorageClient:
         resource_type = storage.get("resource_type", "raw")
 
         def _destroy() -> dict[str, Any]:
-            return uploader.destroy(public_id, resource_type=resource_type, invalidate=True)
+            return uploader.destroy(
+                public_id, resource_type=resource_type,
+                type=storage.get("type", "upload"), invalidate=True,
+            )
 
         response = await asyncio.to_thread(_destroy)
         return response.get("result") in {"ok", "not found"}
 
     async def download_document(self, metadata: dict[str, Any], max_bytes: int) -> bytes:
         """Download an already-persisted upload for a retryable ingestion job."""
-        url = metadata.get("secure_url")
+        storage = extract_storage_metadata(metadata) or metadata
+        url = storage.get("secure_url")
+        if storage.get("type") == "authenticated":
+            from cloudinary.utils import cloudinary_url
+
+            _ensure_cloudinary_config()
+            url, _ = cloudinary_url(
+                storage["public_id"],
+                version=storage.get("version"),
+                resource_type=storage.get("resource_type", "raw"),
+                type="authenticated",
+                sign_url=True,
+                secure=True,
+            )
         if not url:
             raise ValueError("Stored upload is missing its download URL")
         async with httpx.AsyncClient(timeout=httpx.Timeout(60.0, connect=10.0)) as client:

@@ -1,5 +1,6 @@
 from fastapi import APIRouter
 
+from app.api import auth
 from app.api.routes import bulk, ingest, persona, query, sessions
 
 api_router = APIRouter()
@@ -9,3 +10,5 @@ api_router.include_router(query.router, prefix="/rag", tags=["query"])
 api_router.include_router(bulk.router, prefix="/rag", tags=["bulk"])
 api_router.include_router(persona.router, prefix="/rag", tags=["persona"])
 api_router.include_router(sessions.router, prefix="/rag", tags=["sessions"])
+
+api_router.include_router(auth.router, prefix="/auth", tags=["auth"])

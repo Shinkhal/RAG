@@ -5,7 +5,7 @@ import hashlib
 import os
 from pathlib import Path
 
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, make_url, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase
 from sqlalchemy.pool import AsyncAdaptedQueuePool, NullPool
@@ -19,18 +19,17 @@ DATABASE_URL = settings.database_url
 MIGRATIONS_DIR = Path(__file__).resolve().parents[2] / "db" / "migrations"
 
 # Sync engine for initial setup and health checks (always NullPool)
-sync_engine = create_engine(DATABASE_URL, poolclass=NullPool)
+sync_engine = create_engine(
+    make_url(DATABASE_URL).set(drivername="postgresql+psycopg"), poolclass=NullPool
+)
 
 # Async engine for the main application logic
 # Use NullPool for serverless/PgBouncer by default in test/dev environments
 USE_NULL_POOL = os.getenv("DATABASE_NULL_POOL", "true").lower() == "true"
 
-ASYNC_DATABASE_URL = DATABASE_URL.replace("postgresql://", "postgresql+asyncpg://")
-if "prepared_statement_cache_size" not in ASYNC_DATABASE_URL:
-    if "?" in ASYNC_DATABASE_URL:
-        ASYNC_DATABASE_URL += "&prepared_statement_cache_size=0"
-    else:
-        ASYNC_DATABASE_URL += "?prepared_statement_cache_size=0"
+ASYNC_DATABASE_URL = make_url(DATABASE_URL).set(drivername="postgresql+asyncpg")
+if "prepared_statement_cache_size" not in ASYNC_DATABASE_URL.query:
+    ASYNC_DATABASE_URL = ASYNC_DATABASE_URL.update_query_dict({"prepared_statement_cache_size": "0"})
 
 if USE_NULL_POOL:
     engine = create_async_engine(ASYNC_DATABASE_URL, poolclass=NullPool)
@@ -128,8 +127,7 @@ async def init_db() -> None:
             logger.info("Production database connected; schema is managed by deploy migrations.")
     except Exception as exc:
         logger.error("Database initialization failed: %s", exc)
-        if settings.is_production:
-            raise
+        raise
 
 
 async def get_session() -> AsyncSession:

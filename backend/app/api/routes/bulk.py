@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.auth import current_user_id
 from app.clients.cloudinary_storage import cloudinary_storage_client, extract_storage_metadata
 from app.clients.redis_cache import redis_cache
 from app.db import get_session
@@ -23,7 +24,7 @@ async def _delete_document_asset(doc) -> None:
 @router.delete("/documents/{document_id}", response_model=DeleteResponse)
 async def delete_document(
     document_id: str,
-    user_id: str,
+    user_id: str = Depends(current_user_id),
     session: AsyncSession = Depends(get_session),
 ) -> DeleteResponse:
     repo = SupabaseRepo(session)
@@ -47,7 +48,7 @@ async def delete_document(
 @router.post("/bulk-delete")
 async def bulk_delete_documents(
     document_ids: list[str],
-    user_id: str,
+    user_id: str = Depends(current_user_id),
     session: AsyncSession = Depends(get_session),
 ) -> dict[str, int]:
     repo = SupabaseRepo(session)
@@ -71,7 +72,7 @@ async def bulk_delete_documents(
 @router.post("/reindex/{document_id}")
 async def reindex_document(
     document_id: str,
-    user_id: str,
+    user_id: str = Depends(current_user_id),
     session: AsyncSession = Depends(get_session),
 ):
     repo = SupabaseRepo(session)

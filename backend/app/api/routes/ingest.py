@@ -4,6 +4,7 @@ from contextlib import suppress
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.auth import current_user_id
 from app.clients.cloudinary_storage import cloudinary_storage_client
 from app.clients.redis_cache import redis_cache
 from app.config.env_config import get_settings
@@ -18,9 +19,9 @@ router = APIRouter()
 
 @router.post("/ingest", response_model=IngestResponse, status_code=202)
 async def ingest_document(
-    user_id: str = Form(...),
     session_id: str = Form(...),
     file: UploadFile = File(...),
+    user_id: str = Depends(current_user_id),
     metadata: dict | None = None,
     session: AsyncSession = Depends(get_session),
 ) -> IngestResponse:
@@ -37,9 +38,6 @@ async def ingest_document(
             detail=f"Unsupported file type '{file.content_type}'. Supported: {supported}",
         )
 
-    # user_id is supplied by the trusted application backend. Bind it to the
-    # session before accepting an upload so documents cannot be attached to a
-    # different user's session.
     repo = SupabaseRepo(session)
     if not await repo.get_session(session_id, user_id):
         raise HTTPException(status_code=404, detail="Session not found")
@@ -48,7 +46,7 @@ async def ingest_document(
 
     # Apply a bounded size to every supported type before buffering or storing it.
     max_size_mb = settings.max_upload_size_mb
-    if file.content_type == "application/pdf":
+    if file.content_type == "application/pdf" or (file.filename or "").lower().endswith(".pdf"):
         max_size_mb = min(max_size_mb, settings.max_pdf_size_mb)
         max_size_bytes = max_size_mb * 1024 * 1024
 
@@ -57,7 +55,6 @@ async def ingest_document(
                 status_code=400,
                 detail=f"PDF file size exceeds the limit of {max_size_mb} MB",
             )
-
 
     rate_limit_key = f"rate_limit:upload:{user_id}"
     if not await redis_cache.increment_rate_limit(rate_limit_key, settings.max_uploads_per_hour, 3600):
@@ -98,23 +95,20 @@ async def ingest_document(
                 "ingest_metadata": metadata or {},
             },
         )
-        await repo.upsert_document(doc)
-
         job = IngestJob(
             job_id=job_id,
-            document_id=document_id,
+            document=doc,
             session_id=session_id,
             user_id=user_id,
             status="queued",
         )
-        await repo.create_ingest_job(job)
+        session.add(job)
+        await session.commit()
     except Exception:
         await session.rollback()
         if storage_metadata:
             with suppress(Exception):
                 await cloudinary_storage_client.delete_document_asset(storage_metadata)
-        with suppress(Exception):
-            await repo.delete_document(document_id, user_id)
         raise
 
     return IngestResponse(
@@ -129,7 +123,7 @@ async def ingest_document(
 @router.get("/ingest/status/{job_id}", response_model=IngestStatusResponse)
 async def get_ingest_status(
     job_id: str,
-    user_id: str,
+    user_id: str = Depends(current_user_id),
     session: AsyncSession = Depends(get_session),
 ) -> IngestStatusResponse:
     from sqlalchemy import select
@@ -163,7 +157,7 @@ async def get_ingest_status(
 @router.get("/documents/{document_id}", response_model=DocumentResponse)
 async def get_document(
     document_id: str,
-    user_id: str,
+    user_id: str = Depends(current_user_id),
     session: AsyncSession = Depends(get_session),
 ) -> DocumentResponse:
     repo = SupabaseRepo(session)

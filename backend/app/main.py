@@ -1,17 +1,18 @@
 import asyncio
 import time
 from contextlib import asynccontextmanager, suppress
+from pathlib import Path
 from typing import Any, AsyncGenerator
 
 from fastapi import FastAPI, Request
-from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
+from fastapi.staticfiles import StaticFiles
 from starlette.middleware import Middleware
 
 from app.api.router import api_router
+from app.clients.redis_cache import redis_cache
 from app.config.cloudinary_config import CloudinaryConfig
 from app.config.env_config import get_env, get_settings
-from app.config.redis_config import RedisConnection
 from app.core.middleware import RequestLoggingMiddleware
 from app.db import init_db
 from app.middleware.rate_limit import RateLimitMiddleware
@@ -24,7 +25,6 @@ from app.workers.queue import consume_ingest_jobs
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     app.state.start_time = time.time()
     worker_task = None
-    redis_client = RedisConnection.get_instance()
 
     try:
         CloudinaryConfig.initialize()
@@ -33,7 +33,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
                 raise Exception("Cloudinary health check failed during startup")
             logger.warning("Cloudinary health check failed during startup")
 
-        await redis_client.connect()
+        if not await redis_cache.health_check():
+            if get_settings().is_production:
+                raise RuntimeError("Redis health check failed during startup")
+            logger.warning("Redis health check failed during startup")
 
         await init_db()
         await ensure_default_personas()
@@ -53,13 +56,14 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             exc,
         )
 
-    yield
-    if worker_task:
-        worker_task.cancel()
-        with suppress(asyncio.CancelledError):
-            await worker_task
-    await redis_client.disconnect()
-    # TODO: add Cloudinary shutdown if needed
+    try:
+        yield
+    finally:
+        if worker_task:
+            worker_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await worker_task
+        await redis_cache.close()
 
 
 app = FastAPI(
@@ -69,15 +73,8 @@ app = FastAPI(
     lifespan=lifespan,
     middleware=[
         Middleware(
-            CORSMiddleware,
-            allow_origins=get_settings().cors_allowed_origins,
-            allow_credentials=False,
-            allow_methods=["*"],
-            allow_headers=["*"],
-        ),
-        Middleware(
             RateLimitMiddleware,
-            exclude_paths=["/api/v1/ingest"],
+            exclude_paths=["/", "/health", "/workspace", "/login", "/signup"],
         ),
         Middleware(RequestLoggingMiddleware),
     ],
@@ -102,8 +99,7 @@ async def health_check() -> dict[str, Any]:
     cloudinary_healthy = await CloudinaryConfig.health_check()
 
     # Check Redis health
-    redis_client = RedisConnection.get_instance()
-    redis_healthy = await redis_client.health_check()
+    redis_healthy = await redis_cache.health_check()
 
     # Overall status: healthy if all services are ready
     overall_status = (
@@ -126,14 +122,36 @@ def format_uptime(seconds: int):
     return f"{hrs}h {mins}m {sec}s"
 
 
+web_dir = Path(__file__).resolve().parents[2] / "frontend"
+app.mount("/assets", StaticFiles(directory=web_dir), name="workspace-assets")
+
+
+@app.get("/login", include_in_schema=False)
+@app.get("/signup", include_in_schema=False)
+@app.get("/workspace", include_in_schema=False)
+async def workspace():
+    return FileResponse(
+        web_dir / "index.html",
+        headers={
+            "Content-Security-Policy": (
+                "default-src 'self'; object-src 'none'; base-uri 'none'; "
+                "frame-ancestors 'none'; form-action 'self'"
+            ),
+            "Cache-Control": "no-store",
+        },
+    )
+
+
 @app.get("/")
-async def root():
+async def root(request: Request):
+    if "text/html" in request.headers.get("accept", ""):
+        return RedirectResponse("/workspace", headers={"Vary": "Accept"})
     env = get_env()
 
     start_time = getattr(app.state, "start_time", None)
     uptime_seconds = int(time.time() - start_time) if start_time else 0
 
-    return {
+    return JSONResponse({
         "message": "Welcome to the RAG Microservice 🚀",
         "status": "running",
         "environment": env.app.env(),
@@ -141,4 +159,5 @@ async def root():
         "version": "0.1.0",
         "docs": "/docs",
         "health": "/health",
-    }
+        "workspace": "/workspace",
+    }, headers={"Vary": "Accept"})

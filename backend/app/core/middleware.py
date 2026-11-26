@@ -32,6 +32,8 @@ class RequestLoggingMiddleware(BaseHTTPMiddleware):
             # Add process time header
             response.headers["X-Process-Time"] = f"{process_time:.2f}ms"
             response.headers["X-Request-ID"] = request_id
+            if request.url.path.startswith("/api/"):
+                response.headers["Cache-Control"] = "no-store"
             return response
 
         except Exception as e:
