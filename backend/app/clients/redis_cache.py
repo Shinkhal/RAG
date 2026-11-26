@@ -5,17 +5,18 @@ from urllib.parse import quote
 
 import httpx
 import redis.asyncio as redis
+from redis.exceptions import RedisError
 
 from app.config.env_config import get_settings
 from app.core.redis_keys import RedisKeys
 
-try:
-    from upstash_ratelimit.asyncio import Ratelimit, SlidingWindow
-    from upstash_redis.asyncio import Redis as UpstashRedis
-
-    HAS_UPSTASH_RATELIMIT = True
-except ImportError:
-    HAS_UPSTASH_RATELIMIT = False
+# Increment and set expiry in one operation so a failed request cannot leave
+# a counter that blocks the user indefinitely.
+INCREMENT_WITH_EXPIRY = """
+local count = redis.call('INCR', KEYS[1])
+if count == 1 then redis.call('EXPIRE', KEYS[1], ARGV[1]) end
+return count
+"""
 
 
 class RedisCache:
@@ -40,17 +41,6 @@ class RedisCache:
                 decode_responses=True,
             )
         self._default_ttl = settings.query_cache_ttl_seconds
-
-        self._upstash_ratelimit = None
-        if self._mode == "rest" and HAS_UPSTASH_RATELIMIT:
-            upstash_redis_client = UpstashRedis(url=self._rest_url, token=self._rest_token)
-            self._upstash_ratelimit = Ratelimit(
-                redis=upstash_redis_client,
-                limiter=SlidingWindow(
-                    max_requests=settings.max_pdf_uploads_per_hour, window=3600, unit="s"
-                ),
-                prefix="@upstash/ratelimit",
-            )
 
     async def _rest_get(self, key: str) -> dict[str, Any] | None:
         if not self._http_client or not self._rest_url:
@@ -80,22 +70,6 @@ class RedisCache:
             return
         encoded_key = quote(key, safe="")
         response = await self._http_client.post(f"{self._rest_url}/del/{encoded_key}")
-        response.raise_for_status()
-
-    async def _rest_incr(self, key: str) -> int:
-        if not self._http_client or not self._rest_url:
-            return 1
-        encoded_key = quote(key, safe="")
-        response = await self._http_client.get(f"{self._rest_url}/incr/{encoded_key}")
-        response.raise_for_status()
-        payload = response.json()
-        return int(payload.get("result", 1))
-
-    async def _rest_expire(self, key: str, seconds: int) -> None:
-        if not self._http_client or not self._rest_url:
-            return
-        encoded_key = quote(key, safe="")
-        response = await self._http_client.get(f"{self._rest_url}/expire/{encoded_key}/{seconds}")
         response.raise_for_status()
 
     def _make_key(
@@ -164,24 +138,14 @@ class RedisCache:
 
     async def increment_rate_limit(self, key: str, limit: int, window_seconds: int) -> bool:
         """Returns True if the request is allowed, False if rate limited."""
-        if self._upstash_ratelimit:
-            # We use upstash_ratelimit which handles windowing internally based on its init configuration
-            # The 'key' here acts as the identifier
-            res = await self._upstash_ratelimit.limit(key)
-            return res.allowed
-
-        if self._mode == "rest":
-            current = await self._rest_incr(key)
-            if current == 1:
-                await self._rest_expire(key, window_seconds)
-            return current <= limit
-
-        if not self._client:
-            return True
-
-        current = await self._client.incr(key)
-        if current == 1:
-            await self._client.expire(key, window_seconds)
+        if self._http_client:
+            response = await self._http_client.post(
+                self._rest_url, json=["EVAL", INCREMENT_WITH_EXPIRY, 1, key, window_seconds]
+            )
+            response.raise_for_status()
+            current = int(response.json()["result"])
+        else:
+            current = await self._client.eval(INCREMENT_WITH_EXPIRY, 1, key, window_seconds)
         return current <= limit
 
     async def get_cached_query(
@@ -281,9 +245,19 @@ class RedisCache:
 
     # ── lifecycle ────────────────────────────────────────────────────
 
+    async def health_check(self) -> bool:
+        try:
+            if self._http_client:
+                response = await self._http_client.post(self._rest_url, json=["PING"])
+                response.raise_for_status()
+                return response.json().get("result") == "PONG"
+            return bool(await self._client.ping())
+        except (httpx.HTTPError, RedisError, ValueError):
+            return False
+
     async def close(self) -> None:
         if self._client:
-            await self._client.close()
+            await self._client.aclose()
         if self._http_client:
             await self._http_client.aclose()
 

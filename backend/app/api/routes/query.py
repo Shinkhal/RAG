@@ -5,13 +5,21 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.auth import current_user_id
 from app.clients.redis_cache import redis_cache
 from app.config.env_config import get_settings
 from app.db import get_session
-from app.db.models import Document
+from app.db.models import ConversationTurn, Document
 from app.llms.router import get_tier_llm_client
 from app.repositories.supabase_repo import SupabaseRepo
-from app.schemas.query import ExternalSearchResult, QueryMetadata, QueryRequest, QueryResponse
+from app.schemas.query import (
+    ExternalSearchResult,
+    QueryInput,
+    QueryMetadata,
+    QueryRequest,
+    QueryResponse,
+    SourceReference,
+)
 from app.services.external_knowledge import get_external_knowledge
 from app.services.generation import generate_answer
 from app.services.personas import build_persona_prompt_config
@@ -61,7 +69,7 @@ def is_summary_request(query: str) -> bool:
 
 
 async def _require_owned_session(repo: SupabaseRepo, user_id: str, session_id: str) -> None:
-    """Require the trusted caller's user ID to own the requested chat session."""
+    """Require the authenticated user to own the requested chat session."""
     if not await repo.get_session(session_id, user_id):
         raise HTTPException(status_code=404, detail="Session not found")
 
@@ -85,7 +93,10 @@ async def handle_summary_request(
         # Try to get the most recent document from session
         stmt = (
             select(Document)
-            .where(Document.session_id == request.session_id, Document.user_id == request.user_id)
+            .where(Document.session_id == request.session_id,
+                Document.user_id == request.user_id,
+                Document.status == "processed",
+            )
             .order_by(Document.created_at.desc())
             .limit(1)
         )
@@ -164,7 +175,7 @@ async def handle_summary_request(
 
     return QueryResponse(
         answer=answer,
-        sources=[],
+        sources=[SourceReference(doc_id=document_id, doc_name=document_name, excerpt=truncated[:350])],
         metadata=QueryMetadata(
             persona_applied=request.persona.persona_id if request.persona else None,
             persona_intensity=request.persona.intensity if request.persona else None,
@@ -179,9 +190,23 @@ async def handle_summary_request(
 
 
 @router.post("/query", response_model=QueryResponse)
+async def post_query(
+    data: QueryInput,
+    user_id: str = Depends(current_user_id),
+    session: AsyncSession = Depends(get_session),
+) -> QueryResponse:
+    request = QueryRequest(**data.model_dump(), user_id=user_id)
+    result = await query_rag(request, session)
+    session.add(ConversationTurn(
+        session_id=data.session_id, question=data.query, response=result.model_dump(mode="json")
+    ))
+    await session.commit()
+    return result
+
+
 async def query_rag(
     request: QueryRequest,
-    session: AsyncSession = Depends(get_session),
+    session: AsyncSession,
 ) -> QueryResponse:
     start_time = time.time()
     settings = get_settings()
@@ -335,9 +360,11 @@ async def query_rag(
 
 @router.post("/query/stream")
 async def query_rag_stream(
-    request: QueryRequest,
+    data: QueryInput,
+    user_id: str = Depends(current_user_id),
     session: AsyncSession = Depends(get_session),
 ):
+    request = QueryRequest(**data.model_dump(), user_id=user_id)
     settings = get_settings()
     repo = SupabaseRepo(session)
     await _require_owned_session(repo, request.user_id, request.session_id)

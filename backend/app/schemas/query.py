@@ -22,15 +22,18 @@ class PersonaConfig(BaseModel):
     intensity: float = Field(default=0.8, ge=0.0, le=1.0)
 
 
-class QueryRequest(BaseModel):
-    query: str
-    user_id: str
+class QueryInput(BaseModel):
+    query: str = Field(min_length=1, max_length=8000)
     session_id: str
     persona: PersonaConfig | None = None
-    subscription_tier: str = "free"
     filters: dict[str, Any] | None = None
     config: dict[str, Any] | None = None
     enable_external_knowledge: bool = Field(default=False, description="Enable internet search to supplement document context")
+
+
+class QueryRequest(QueryInput):
+    user_id: str
+    subscription_tier: str = "free"
 
 
 class QueryMetadata(BaseModel):

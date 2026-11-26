@@ -59,6 +59,7 @@ async def test_init_db_applies_and_records_migrations(monkeypatch: pytest.Monkey
 
     monkeypatch.setattr(database, "sync_engine", FakeEngine())
     monkeypatch.setattr(database, "MIGRATIONS_DIR", fixture_dir)
+    monkeypatch.setattr(database.Base.metadata, "create_all", lambda engine: None)
 
     await database.init_db()
 

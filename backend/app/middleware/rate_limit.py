@@ -15,23 +15,24 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         self._exclude = set(exclude_paths or [])
 
     async def dispatch(self, request: Request, call_next):
-        if request.url.path in self._exclude:
+        if request.url.path in self._exclude or request.url.path.startswith("/assets/"):
             return await call_next(request)
 
-        ip = request.client.host or "unknown"
+        ip = request.client.host if request.client else "unknown"
         settings = get_settings()
 
-        # Use tier-based limits from security config
-        tier = self._extract_tier(request)
-        limit = settings.rate_limit_tier_max.get(tier, 100)
-        window = settings.rate_limit_window_seconds
-
-        key = f"rate_limit:{ip}"
+        if request.url.path in {"/api/v1/auth/login", "/api/v1/auth/signup"}:
+            limit, window = 10, 60
+            key = f"rate_limit:auth:{ip}"
+        else:
+            limit = settings.rate_limit_tier_max["free"]
+            window = settings.rate_limit_window_seconds
+            key = f"rate_limit:{ip}"
         allowed = await redis_cache.increment_rate_limit(key, limit, window)
         if not allowed:
             return JSONResponse(
                 status_code=429,
-                content={"detail": f"Rate limit exceeded ({limit} req/{window}s for {tier} tier)"},
+                content={"detail": f"Rate limit exceeded ({limit} req/{window}s)"},
                 headers={
                     "X-RateLimit-Limit": str(limit),
                     "X-RateLimit-Remaining": "0",
@@ -47,13 +48,3 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         response.headers["X-RateLimit-Limit"] = str(limit)
         response.headers["X-RateLimit-Remaining"] = str(remaining)
         return response
-
-    def _extract_tier(self, request: Request) -> str:
-        auth = request.headers.get("Authorization", "")
-        if auth.startswith("Bearer "):
-            token = auth[7:]
-            if token.startswith("ent_"):
-                return "enterprise"
-            if token.startswith("pro_"):
-                return "pro"
-        return "free"
