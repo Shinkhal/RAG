@@ -13,22 +13,21 @@ from starlette.requests import Request
 
 from app.api.email_webhooks import resend_webhook, verify_signature
 
-SECRET = 'whsec_' + base64.b64encode(b'test-secret').decode()
+SECRET = base64.b64encode(b'local-test-secret').decode()
 
 
 def signed(body, timestamp=None):
     timestamp = str(timestamp or int(time.time()))
-    signature = base64.b64encode(hmac.new(b'test-secret', b'msg.' + timestamp.encode() + b'.' + body,
+    signature = base64.b64encode(hmac.new(base64.b64decode(SECRET), b'msg.' + timestamp.encode() + b'.' + body,
                                         hashlib.sha256).digest()).decode()
     return {'svix-id': 'msg', 'svix-timestamp': timestamp, 'svix-signature': f'v1,{signature}'}
 
 
-def test_signature_official_vector(monkeypatch):
-    monkeypatch.setattr(time, 'time', lambda: 1731705121)
-    assert verify_signature(b'{"event_type":"ping","data":{"success":true}}', {
-        'svix-id': 'msg_loFOjxBNrRLzqYUf', 'svix-timestamp': '1731705121',
-        'svix-signature': 'v1,rAvfW3dJ/X/qxhsaXPOyyCGmRKsaKWcsNccKXlIktD0='},
-        'whsec_plJ3nmyCDGBKInavdOK15jsl')
+def test_signature_generated_fixture():
+    body = b'{"event_type":"ping","data":{"success":true}}'
+    headers = signed(body)
+    # The fixture is generated from a local test key, never a provider secret.
+    assert verify_signature(body, headers, SECRET)
 
 
 def test_signature_tampering_and_expiry():

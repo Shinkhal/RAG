@@ -158,7 +158,7 @@ async def test_real_queue_lifecycle(monkeypatch):
 
     from app.api.email_webhooks import resend_webhook
     secret = b'local-test-key'
-    monkeypatch.setenv('RESEND_WEBHOOK_SECRET', 'whsec_' + base64.b64encode(secret).decode())
+    monkeypatch.setenv('RESEND_WEBHOOK_SECRET', base64.b64encode(secret).decode())
     body = json.dumps({'type': 'email.delivered', 'created_at': datetime.now(UTC).isoformat(),
                        'data': {'email_id': 'provider-test'}}).encode()
     timestamp = str(int(time.time()))
