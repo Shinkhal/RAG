@@ -4,14 +4,18 @@ from unittest.mock import AsyncMock, patch
 import httpx
 import pytest
 
-from app.services.email import send_welcome_email
+from app.services.email import deliver_templated_email
+
+
+async def send_welcome_email(to, name, url):
+    return await deliver_templated_email(to, "Welcome", "welcome", {"first_name": name, "workspace_url": url}, job_id="test-job")
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('status', [200, 403, 429, 500])
 async def test_resend_transport_and_failures(status):
     settings = SimpleNamespace(resend_api_key='test-key', smtp_from_email='hello@example.com')
-    response = httpx.Response(status, request=httpx.Request('POST', 'https://api.resend.com/emails'))
+    response = httpx.Response(status, json={'id': 'provider-1'}, request=httpx.Request('POST', 'https://api.resend.com/emails'))
     with (
         patch('app.services.email.get_settings', return_value=settings),
         patch('app.services.email.httpx.AsyncClient') as factory,

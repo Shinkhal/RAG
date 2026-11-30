@@ -2,17 +2,12 @@
 
 from datetime import UTC, datetime
 
-from sqlalchemy import select
-
 from app.clients.cloudinary_storage import cloudinary_storage_client
 from app.clients.redis_cache import redis_cache
 from app.config.env_config import get_settings
 from app.db.database import async_session
-from app.db.models import Account, ChatSession, Document, IngestJob
 from app.repositories.supabase_repo import SupabaseRepo
-from app.services.email import send_document_processed_email
 from app.services.ingestion import process_ingest_job
-from app.services.preferences import current_preferences
 from app.utils.logger import logger
 
 
@@ -86,7 +81,6 @@ async def run_ingest_task(
                 await session.commit()
 
             await repo.update_job_status(job_id, "processed", chunks_created)
-            await _notify_terminal_outcome(session, job_id, document_id, user_id, "ready", "")
 
             logger.info(
                 "Background ingest completed: doc=%s job=%s chunks=%d",
@@ -118,10 +112,6 @@ async def run_ingest_task(
                 await repo.update_job_status(
                     job_id, "queued" if retrying else "failed", error=str(e)
                 )
-                if not retrying:
-                    await _notify_terminal_outcome(
-                        session, job_id, document_id, user_id, "failed", str(e)
-                    )
             except Exception as update_err:
                 logger.error(
                     "Failed to update error status: doc=%s error=%s",
@@ -145,42 +135,3 @@ async def run_ingest_task(
         import asyncio
 
         await asyncio.sleep(retry_delay)
-
-
-async def _notify_terminal_outcome(
-    session, job_id: str, document_id: str, user_id: str, status_label: str, error_message: str
-) -> None:
-    """Claim one terminal notification; SMTP failures never affect ingestion state."""
-    try:
-        job = await session.scalar(
-            select(IngestJob).where(IngestJob.job_id == job_id).with_for_update()
-        )
-        if not job or job.notification_sent_at is not None:
-            return
-        job.notification_sent_at = datetime.now(UTC)
-        await session.commit()
-
-        account = await session.scalar(
-            select(Account).where(Account.id == user_id, Account.is_active.is_(True))
-        )
-        doc = await session.scalar(
-            select(Document).where(Document.id == document_id, Document.user_id == user_id)
-        )
-        if not account or not doc or not current_preferences(account).email_notifications:
-            return
-        document_name = (doc.metadata_ or {}).get("uploaded_filename", document_id)
-        notebook_title = (
-            await session.scalar(select(ChatSession.title).where(ChatSession.id == doc.session_id))
-            or ""
-        )
-        await send_document_processed_email(
-            to_email=account.email,
-            first_name=account.first_name,
-            document_name=document_name,
-            status_label=status_label,
-            workspace_url=f"{get_settings().frontend_url}/workspace",
-            notebook_title=notebook_title,
-            error_message=error_message,
-        )
-    except Exception:
-        logger.exception("Document notification delivery failed: job=%s", job_id)

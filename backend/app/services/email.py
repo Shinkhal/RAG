@@ -1,12 +1,11 @@
 from __future__ import annotations
 
 import smtplib
-
-import httpx
 from email.message import EmailMessage
 from pathlib import Path
 from typing import Any
 
+import httpx
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 from starlette.concurrency import run_in_threadpool
 
@@ -54,9 +53,9 @@ def _send_smtp_sync(to_email: str, subject: str, text_body: str, html_body: str)
         server.send_message(msg)
 
 
-async def send_templated_email(
-    to_email: str, subject: str, template_name: str, context: dict[str, Any]
-) -> None:
+async def deliver_templated_email(
+    to_email: str, subject: str, template_name: str, context: dict[str, Any], *, job_id: str | None = None
+) -> str | None:
     text_body, html_body = render_email_template(template_name, context)
     settings = get_settings()
     if settings.resend_api_key:
@@ -65,7 +64,8 @@ async def send_templated_email(
         async with httpx.AsyncClient(timeout=15) as client:
             response = await client.post(
                 "https://api.resend.com/emails",
-                headers={"Authorization": f"Bearer {settings.resend_api_key}"},
+                headers={"Authorization": f"Bearer {settings.resend_api_key}",
+                         **({"Idempotency-Key": job_id} if job_id else {})},
                 json={
                     "from": settings.smtp_from_email,
                     "to": [to_email],
@@ -75,15 +75,27 @@ async def send_templated_email(
                 },
             )
             response.raise_for_status()
-        return
+        return response.json().get("id")
     await run_in_threadpool(_send_smtp_sync, to_email, subject, text_body, html_body)
 
 
+async def send_templated_email(to_email, subject, template_name, context, *, job_id=None, db=None):
+    from app.services.email_outbox import stage_email
+    if db is not None:
+        return await stage_email(db, to_email, subject, template_name, context, job_id=job_id)
+    from app.db.database import async_session
+    async with async_session() as session:
+        result = await stage_email(session, to_email, subject, template_name, context, job_id=job_id)
+        await session.commit()
+        return result
+
+
 async def send_password_reset_email(
-    to_email: str, first_name: str, reset_url: str, expires_minutes: int = 30
+    to_email: str, first_name: str, reset_url: str, expires_minutes: int = 30, *, db=None
 ) -> None:
     await send_templated_email(
         to_email=to_email,
+        db=db,
         subject="Reset your RAG Workspace password",
         template_name="password_reset",
         context={
@@ -95,9 +107,10 @@ async def send_password_reset_email(
     )
 
 
-async def send_welcome_email(to_email: str, first_name: str, workspace_url: str) -> None:
+async def send_welcome_email(to_email: str, first_name: str, workspace_url: str, *, db=None) -> None:
     await send_templated_email(
         to_email=to_email,
+        db=db,
         subject="Welcome to RAG Workspace",
         template_name="welcome",
         context={
@@ -108,9 +121,10 @@ async def send_welcome_email(to_email: str, first_name: str, workspace_url: str)
     )
 
 
-async def send_password_changed_email(to_email: str, first_name: str, login_url: str) -> None:
+async def send_password_changed_email(to_email: str, first_name: str, login_url: str, *, db=None) -> None:
     await send_templated_email(
         to_email=to_email,
+        db=db,
         subject="Your RAG Workspace password was changed",
         template_name="password_changed",
         context={
@@ -132,6 +146,8 @@ async def send_usage_alert_email(
     queries_used: int | None = None,
     queries_limit: int | None = None,
     period_label: str = "",
+    db=None,
+    job_id=None,
 ) -> None:
     context: dict[str, Any] = {
         "preheader": summary,
@@ -152,32 +168,9 @@ async def send_usage_alert_email(
 
     await send_templated_email(
         to_email=to_email,
+        db=db,
         subject=f"RAG Workspace — {heading}",
         template_name="usage_alert",
+        job_id=job_id,
         context=context,
-    )
-
-
-async def send_document_processed_email(
-    to_email: str,
-    first_name: str,
-    document_name: str,
-    status_label: str,
-    workspace_url: str,
-    notebook_title: str = "",
-    error_message: str = "",
-) -> None:
-    await send_templated_email(
-        to_email=to_email,
-        subject=f'RAG Workspace — "{document_name}" is {status_label}',
-        template_name="document_processed",
-        context={
-            "preheader": f'Your document "{document_name}" is {status_label}.',
-            "first_name": first_name,
-            "document_name": document_name,
-            "status_label": status_label,
-            "notebook_title": notebook_title,
-            "error_message": error_message,
-            "workspace_url": workspace_url,
-        },
     )

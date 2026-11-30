@@ -19,7 +19,7 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         self._exclude = set(exclude_paths or [])
 
     async def dispatch(self, request: Request, call_next):
-        if request.url.path in self._exclude or request.url.path.startswith("/assets/"):
+        if request.url.path == "/api/v1/webhooks/resend" or request.url.path in self._exclude or request.url.path.startswith("/assets/"):
             return await call_next(request)
 
         ip = client_ip(request)

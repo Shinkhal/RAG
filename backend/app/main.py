@@ -16,6 +16,8 @@ from app.config.env_config import GetEnv, get_env, get_settings
 from app.core.middleware import RequestLoggingMiddleware
 from app.db import init_db
 from app.middleware.rate_limit import RateLimitMiddleware
+from app.services.email_outbox import consume_outbox
+from app.services.email_queue import consume_emails
 from app.services.personas import ensure_default_personas
 from app.utils.logger import configure_logging, logger
 from app.workers.queue import consume_ingest_jobs
@@ -69,9 +71,17 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         # stranded in the queue with no worker watching them.
         worker_task = asyncio.create_task(consume_ingest_jobs())
 
+    email_task = asyncio.create_task(consume_emails())
+    outbox_task = asyncio.create_task(consume_outbox())
     try:
         yield
     finally:
+        outbox_task.cancel()
+        with suppress(asyncio.CancelledError):
+            await outbox_task
+        email_task.cancel()
+        with suppress(asyncio.CancelledError):
+            await email_task
         if worker_task:
             worker_task.cancel()
             with suppress(asyncio.CancelledError):

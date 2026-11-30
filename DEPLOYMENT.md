@@ -179,3 +179,74 @@ Render Free services block SMTP ports 25, 465, and 587. After deploying, test
 a new signup and a password reset and check Resend delivery events and the
 recipient inbox. An HTTP 200 reset response deliberately does not disclose
 account existence or guarantee email delivery.
+
+### Durable email delivery and audit
+
+Apply migrations before starting the new version (`python -m app.db.migrate`);
+the Docker entrypoint already does this. The migration creates `email_outbox`
+and the PostgreSQL enum `email_delivery_status`. The table is backend-only,
+with RLS enabled and no anonymous/authenticated Data API access.
+
+Account signup, password reset requests, and password changes write email
+intents in the same transaction as their account/token change. A dispatcher
+copies pending intents to Upstash Redis using `UPSTASH_REDIS_REST_URL` and
+`UPSTASH_REDIS_REST_TOKEN` (the existing Redis settings). Redis uses atomic Lua
+scripts, a due-time sorted set, 120-second leases, and owner-checked acknowledgments.
+No blocking Redis commands are required. The dispatcher repairs missing Redis
+jobs; terminal ingestion notifications are reconciled after interrupted workers.
+Ingestion status changes do not create email outbox records.
+
+The API starts both email loops. For continuous delivery when the web service
+sleeps, use an always-on Render Background Worker with command
+`python -m app.workers.email`, using the same backend environment. Multiple
+workers safely share the queue. A sleeping Free web service cannot process
+queued mail until it wakes up; storing a job does not wake Render.
+
+Retries: up to five attempts with 30/60/120/240-second backoff. Permanent HTTP
+4xx failures (except 408/409/429) stop immediately. Resend uses the outbox ID
+as its idempotency key. SMTP fallback remains at-least-once and can duplicate
+an email if its acknowledgement is lost; use Resend HTTPS in production.
+Reset jobs expire after 25 minutes; other jobs after 23 hours, within Resend's
+24-hour idempotency window. Failed/expired jobs retain audit metadata but are
+not automatically replayed. Request a fresh password reset for expired links.
+
+Configure a Resend webhook at `/api/v1/webhooks/resend` on the backend domain,
+and put its signing secret in `RESEND_WEBHOOK_SECRET`. Subscribe to
+`email.sent`, `email.delivered`, `email.bounced`, `email.complained`,
+`email.failed`, and `email.suppressed`. Signature verification checks the raw
+body, signed timestamp (five-minute tolerance), and constant-time HMAC comparison.
+Repeated/older events do not roll back recorded delivery status.
+
+Status flow: `pending → queued → sending → accepted → delivered`.
+Failures use `retry`, `failed`, `expired`, `bounced`, `complained`, or `suppressed`.
+`accepted` means the provider accepted the send; `delivered` means the recipient
+mail server accepted it, not that the user opened it or it reached the inbox.
+Without webhooks, successful sends remain `accepted`.
+
+All five templates have triggers: signup welcome; forgot-password reset;
+password change/reset security notice and upload-limit alert when an upload is
+denied by its hourly limit. Usage
+alerts deduplicate per account per UTC clock hour. Usage/document mail respects
+notification preferences both when staging and sending. Security mail ignores
+that optional preference. Recorded bounces/complaints suppress future sends.
+
+Search logs for `email.staged`, `email.queued`, `email.attempt`,
+`email.provider_accepted`, `email.retry`, `email.failed`, `email.webhook`,
+`email.enqueue_failed`, and `email.outbox_error`. Correlate using `job`, the
+outbox primary key. Logs omit recipients, bodies, reset links, and credentials.
+Outbox template context is cleared on terminal status; recipient/subject and
+status metadata remain for audit. Redis terminal records expire after 48 hours.
+
+Read-only operational queries:
+
+```sql
+SELECT status, count(*) FROM email_outbox GROUP BY status;
+SELECT id, template, status, attempts, provider_id, last_error,
+       created_at, updated_at, next_attempt_at, accepted_at, delivered_at
+FROM email_outbox ORDER BY created_at DESC LIMIT 100;
+```
+
+For a production smoke test, use an account you control: signup, request/reset
+its password, change its password, process a document, and exceed its configured
+upload limit. Confirm outbox transitions, Resend events, and receipt. Never use
+production user accounts for automated tests.

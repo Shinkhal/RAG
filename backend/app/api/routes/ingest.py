@@ -13,6 +13,7 @@ from app.db.models import Document, IngestJob
 from app.repositories.supabase_repo import SupabaseRepo
 from app.schemas.ingest import DocumentResponse, IngestResponse, IngestStatusResponse
 from app.services.chunking import SUPPORTED_MIME_TYPES, is_supported_file
+from app.services.usage_email import notify_upload_limit
 
 router = APIRouter()
 
@@ -58,6 +59,7 @@ async def ingest_document(
 
     rate_limit_key = f"rate_limit:upload:{user_id}"
     if not await redis_cache.increment_rate_limit(rate_limit_key, settings.max_uploads_per_hour, 3600):
+        await notify_upload_limit(session, user_id)
         raise HTTPException(
             status_code=429,
             detail=f"Too many uploads. Limit is {settings.max_uploads_per_hour} per hour.",

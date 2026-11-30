@@ -24,6 +24,7 @@ MIGRATIONS_DIR = Path(__file__).resolve().parents[2] / "db" / "migrations"
 # Sync engine for initial setup and health checks (always NullPool)
 sync_engine = create_engine(
     make_url(DATABASE_URL).set(drivername="postgresql+psycopg"),
+    hide_parameters=True,
     poolclass=NullPool,
     connect_args={"connect_timeout": CONNECT_TIMEOUT, "prepare_threshold": None},
 )
@@ -61,7 +62,7 @@ ASYNC_DATABASE_URL, async_connect_args = _async_database_config(DATABASE_URL, CO
 
 if USE_NULL_POOL:
     engine = create_async_engine(
-        ASYNC_DATABASE_URL, poolclass=NullPool, connect_args=async_connect_args
+        ASYNC_DATABASE_URL, hide_parameters=True, poolclass=NullPool, connect_args=async_connect_args
     )
 else:
     pool_size = int(optional("DATABASE_POOL_SIZE", "5"))
@@ -71,6 +72,7 @@ else:
 
     engine = create_async_engine(
         ASYNC_DATABASE_URL,
+        hide_parameters=True,
         connect_args=async_connect_args,
         poolclass=AsyncAdaptedQueuePool,
         pool_size=pool_size,

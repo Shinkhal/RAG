@@ -42,6 +42,17 @@ class RedisCache:
             )
         self._default_ttl = settings.query_cache_ttl_seconds
 
+    async def command(self, *args):
+        """Execute a command without swallowing Redis/REST errors."""
+        if self._mode == "rest":
+            response = await self._http_client.post(self._rest_url, json=list(args))
+            response.raise_for_status()
+            payload = response.json()
+            if payload.get("error"):
+                raise RuntimeError("Redis command failed")
+            return payload.get("result")
+        return await self._client.execute_command(*args)
+
     async def _rest_get(self, key: str) -> dict[str, Any] | None:
         if not self._http_client or not self._rest_url:
             return None

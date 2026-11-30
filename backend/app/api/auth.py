@@ -6,7 +6,7 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from urllib.parse import quote
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, select, update
 from sqlalchemy.exc import IntegrityError
@@ -18,7 +18,11 @@ from app.config.env_config import get_settings
 from app.db import get_session
 from app.db.models import Account, LoginSession, PasswordResetToken
 from app.schemas.profile import ProfilePreferences
-from app.services.email import send_password_reset_email, send_welcome_email
+from app.services.email import (
+    send_password_changed_email,
+    send_password_reset_email,
+    send_welcome_email,
+)
 from app.services.preferences import current_preferences
 from app.utils.logger import logger
 from app.utils.passwords import PASSWORD_MAX_LENGTH, password_policy_error
@@ -175,7 +179,6 @@ async def _start_session(
 @router.post("/signup", status_code=201, dependencies=[Depends(protect_mutation)])
 async def signup(
     data: SignupCredentials,
-    background_tasks: BackgroundTasks,
     request: Request,
     response: Response,
     db: AsyncSession = Depends(get_session),
@@ -205,12 +208,9 @@ async def signup(
     except IntegrityError as exc:
         await db.rollback()
         raise HTTPException(409, "An account already uses that email address") from exc
-    result = await _start_session(db, account, request, response)
-    background_tasks.add_task(
-        _deliver_welcome_email, account.email, account.first_name,
-        get_settings().frontend_url,
-    )
-    return result
+    await send_welcome_email(account.email, account.first_name,
+                             f"{get_settings().frontend_url}/workspace", db=db)
+    return await _start_session(db, account, request, response)
 
 
 @router.post("/login", dependencies=[Depends(protect_mutation)])
@@ -272,6 +272,8 @@ async def change_password(
     await db.execute(delete(PasswordResetToken).where(PasswordResetToken.account_id == account.id))
     # Sign out every other device, then re-issue the current session.
     await db.execute(delete(LoginSession).where(LoginSession.account_id == account.id))
+    await send_password_changed_email(account.email, account.first_name,
+                                      f"{get_settings().frontend_url}/login", db=db)
     result = await _start_session(db, account, request, response, commit=False)
     await db.commit()
     return result
@@ -294,7 +296,6 @@ async def logout(
 async def forgot_password(
     data: ForgotPasswordRequest,
     db: AsyncSession = Depends(get_session),
-    background_tasks: BackgroundTasks = None,  # type: ignore[assignment]
 ) -> MessageResponse:
     email = data.email.strip().lower()
     if not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", email):
@@ -330,14 +331,9 @@ async def forgot_password(
                     expires_at=now + RESET_TOKEN_AGE,
                 )
             )
-            await db.commit()
             reset_url = f"{get_settings().frontend_url}/reset-password?token={quote(raw_token)}"
-            (background_tasks or BackgroundTasks()).add_task(
-                _deliver_password_reset_email,
-                account.email,
-                account.first_name,
-                reset_url,
-            )
+            await send_password_reset_email(account.email, account.first_name, reset_url, db=db)
+            await db.commit()
 
     return MessageResponse(
         message="If an account exists for that email, a password reset link has been sent."
@@ -377,25 +373,8 @@ async def reset_password(
     account.password_hash = await run_in_threadpool(_hash_password, data.password)
     await db.execute(delete(PasswordResetToken).where(PasswordResetToken.account_id == account.id))
     await db.execute(delete(LoginSession).where(LoginSession.account_id == account.id))
+    await send_password_changed_email(account.email, account.first_name,
+                                      f"{get_settings().frontend_url}/login", db=db)
     await db.commit()
 
     return MessageResponse(message="Your password has been reset. You can now sign in.")
-
-
-async def _deliver_password_reset_email(to_email: str, first_name: str, reset_url: str) -> None:
-    try:
-        await send_password_reset_email(
-            to_email=to_email,
-            first_name=first_name,
-            reset_url=reset_url,
-            expires_minutes=int(RESET_TOKEN_AGE.total_seconds() // 60),
-        )
-    except Exception:
-        logger.exception("Failed to send password reset email")
-
-
-async def _deliver_welcome_email(to_email: str, first_name: str, workspace_url: str) -> None:
-    try:
-        await send_welcome_email(to_email, first_name, workspace_url)
-    except Exception:
-        logger.exception("Failed to send welcome email")
