@@ -492,6 +492,10 @@ class EnvSettings:
         return optional("FRONTEND_URL", "http://localhost:5173").rstrip("/")
 
     @property
+    def resend_api_key(self) -> str:
+        return optional("RESEND_API_KEY")
+
+    @property
     def smtp_host(self) -> str:
         return optional("SMTP_HOST")
 

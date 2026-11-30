@@ -166,3 +166,16 @@ REVOKE ALL ON ALL TABLES IN SCHEMA public FROM anon, authenticated;
 - Cloud Run: **Revisions → route traffic to the previous revision**.
 - Hugging Face Spaces: revert the Space commit.
 - Database: restore a Supabase backup or branch; migrations are append-only.
+
+## Email on Render
+
+Set `RESEND_API_KEY` to your Resend API key to send all templated mail over
+HTTPS. This takes precedence over SMTP. Keep `SMTP_FROM_EMAIL` set to an
+address on your verified Resend domain and `FRONTEND_URL` set to your public
+frontend origin for password reset links. Resend uses the same API key as its
+SMTP password; configure it in Render secrets, never in source control.
+
+Render Free services block SMTP ports 25, 465, and 587. After deploying, test
+a new signup and a password reset and check Resend delivery events and the
+recipient inbox. An HTTP 200 reset response deliberately does not disclose
+account existence or guarantee email delivery.

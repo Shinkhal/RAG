@@ -18,7 +18,7 @@ from app.config.env_config import get_settings
 from app.db import get_session
 from app.db.models import Account, LoginSession, PasswordResetToken
 from app.schemas.profile import ProfilePreferences
-from app.services.email import send_password_reset_email
+from app.services.email import send_password_reset_email, send_welcome_email
 from app.services.preferences import current_preferences
 from app.utils.logger import logger
 from app.utils.passwords import PASSWORD_MAX_LENGTH, password_policy_error
@@ -175,6 +175,7 @@ async def _start_session(
 @router.post("/signup", status_code=201, dependencies=[Depends(protect_mutation)])
 async def signup(
     data: SignupCredentials,
+    background_tasks: BackgroundTasks,
     request: Request,
     response: Response,
     db: AsyncSession = Depends(get_session),
@@ -204,7 +205,12 @@ async def signup(
     except IntegrityError as exc:
         await db.rollback()
         raise HTTPException(409, "An account already uses that email address") from exc
-    return await _start_session(db, account, request, response)
+    result = await _start_session(db, account, request, response)
+    background_tasks.add_task(
+        _deliver_welcome_email, account.email, account.first_name,
+        get_settings().frontend_url,
+    )
+    return result
 
 
 @router.post("/login", dependencies=[Depends(protect_mutation)])
@@ -386,3 +392,10 @@ async def _deliver_password_reset_email(to_email: str, first_name: str, reset_ur
         )
     except Exception:
         logger.exception("Failed to send password reset email")
+
+
+async def _deliver_welcome_email(to_email: str, first_name: str, workspace_url: str) -> None:
+    try:
+        await send_welcome_email(to_email, first_name, workspace_url)
+    except Exception:
+        logger.exception("Failed to send welcome email")

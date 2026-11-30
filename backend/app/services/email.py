@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import smtplib
+
+import httpx
 from email.message import EmailMessage
 from pathlib import Path
 from typing import Any
@@ -56,6 +58,24 @@ async def send_templated_email(
     to_email: str, subject: str, template_name: str, context: dict[str, Any]
 ) -> None:
     text_body, html_body = render_email_template(template_name, context)
+    settings = get_settings()
+    if settings.resend_api_key:
+        if not settings.smtp_from_email:
+            raise RuntimeError("Set SMTP_FROM_EMAIL to a verified Resend sender.")
+        async with httpx.AsyncClient(timeout=15) as client:
+            response = await client.post(
+                "https://api.resend.com/emails",
+                headers={"Authorization": f"Bearer {settings.resend_api_key}"},
+                json={
+                    "from": settings.smtp_from_email,
+                    "to": [to_email],
+                    "subject": subject,
+                    "text": text_body,
+                    "html": html_body,
+                },
+            )
+            response.raise_for_status()
+        return
     await run_in_threadpool(_send_smtp_sync, to_email, subject, text_body, html_body)
 
 
