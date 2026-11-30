@@ -5,7 +5,7 @@
   "buildCommand": "npm run build",
   "outputDirectory": "dist",
   "rewrites": [
-    { "source": "/api/:path*", "destination": "https://rag-obir.onrender.com/api/:path*" },
+    { "source": "/api/:path*", "destination": "https://rag-6vpi.onrender.com/api/:path*" },
     { "source": "/workspace", "destination": "/index.html" },
     { "source": "/profile", "destination": "/index.html" },
     { "source": "/login", "destination": "/index.html" },
