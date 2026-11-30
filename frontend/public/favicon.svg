@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" role="img" aria-label="RAG Workspace">
+  <rect width="32" height="32" rx="7" fill="#205b4d"/>
+  <g transform="translate(6 6) scale(0.8333333)" fill="#ffffff">
+    <path d="M4 4h7v7H4V4Zm9 0h7v7h-7V4ZM4 13h7v7H4v-7Zm12 0a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7Z"/>
+  </g>
+</svg>

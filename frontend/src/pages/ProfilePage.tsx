@@ -1,6 +1,5 @@
 import { useEffect, useId, useState, type FormEvent } from "react";
 import {
-  ArrowLeft,
   BookOpen,
   CalendarDays,
   Clock3,
@@ -16,6 +15,7 @@ import {
   api,
   errorMessage,
   type Account,
+  type Notebook,
   type Persona,
   type Profile,
   type ProfileDocument,
@@ -24,7 +24,15 @@ import {
 import { Alert } from "../components/Alert";
 import { Button } from "../components/Button";
 import { Input } from "../components/Input";
-import { applyTheme, storeTheme } from "../theme";
+import { DocumentListSkeleton, PreferencesSkeleton, Skeleton } from "../components/Loading";
+import { applyTheme, storeTheme, type ThemePreference } from "../theme";
+import { WorkspaceSidebar } from "../components/WorkspaceSidebar";
+
+const LEFT_PANE_KEY = "rag.workspace.leftCollapsed";
+
+function readSidebarCollapsed() {
+  try { return localStorage.getItem(LEFT_PANE_KEY) === "1"; } catch { return false; }
+}
 
 const statusLabels: Record<string, string> = {
   processed: "Ready",
@@ -53,12 +61,12 @@ function formatBytes(bytes?: number | null) {
   return `${index === 0 || value >= 10 ? Math.round(value) : value.toFixed(1)} ${units[index]}`;
 }
 
-function StatTile({ icon, value, label }: { icon: React.ReactNode; value: string | number; label: string }) {
+function StatTile({ icon, value, label, loading = false }: { icon: React.ReactNode; value: string | number; label: string; loading?: boolean }) {
   return (
     <div className="profile-stat">
       <span className="profile-stat__icon" aria-hidden="true">{icon}</span>
       <div>
-        <strong>{value}</strong>
+        <strong>{loading ? <Skeleton width={42} height={17} /> : value}</strong>
         <span>{label}</span>
       </div>
     </div>
@@ -90,11 +98,18 @@ function DocumentRow({ document }: { document: ProfileDocument }) {
   );
 }
 
-export function ProfilePage({ account, onAccountUpdate }: {
+export function ProfilePage({ account, theme, onThemeChange, signingOut, onSignOut, onAccountUpdate }: {
   account: Account;
+  theme: ThemePreference;
+  onThemeChange: (theme: ThemePreference) => void;
+  signingOut: boolean;
+  onSignOut: () => void;
   onAccountUpdate: (account: Account) => void;
 }) {
   const ids = useId();
+  const [notebooks, setNotebooks] = useState<Notebook[]>([]);
+  const [notebooksLoading, setNotebooksLoading] = useState(true);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(readSidebarCollapsed);
   const [profile, setProfile] = useState<Profile | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
@@ -125,6 +140,7 @@ export function ProfilePage({ account, onAccountUpdate }: {
         setSavedPreferences(data.preferences);
         storeTheme(data.preferences.theme);
         applyTheme(data.preferences.theme);
+        onThemeChange(data.preferences.theme);
         setLoadError("");
       })
       .catch(err => {
@@ -138,13 +154,27 @@ export function ProfilePage({ account, onAccountUpdate }: {
 
   useEffect(() => {
     const controller = new AbortController();
+    api.notebooks(controller.signal).then(setNotebooks).catch(() => {
+      // The profile remains available if notebooks cannot be loaded.
+    }).finally(() => {
+      if (!controller.signal.aborted) setNotebooksLoading(false);
+    });
+    return () => controller.abort();
+  }, []);
+
+  useEffect(() => {
+    try { localStorage.setItem(LEFT_PANE_KEY, sidebarCollapsed ? "1" : "0"); } catch { /* Storage may be unavailable. */ }
+  }, [sidebarCollapsed]);
+
+  useEffect(() => {
+    const controller = new AbortController();
     api.personas(controller.signal).then(setPersonas).catch(() => {
       // Personas are optional here; the preference can still be saved by ID.
     });
     return () => controller.abort();
   }, []);
 
-  // Keep the selector in sync when the theme is changed from the topbar.
+  // Keep preferences in sync with theme changes made from the workspace sidebar.
   useEffect(() => {
     const theme = account.preferences?.theme;
     if (!theme) return;
@@ -205,6 +235,7 @@ export function ProfilePage({ account, onAccountUpdate }: {
       setSavedPreferences(updated);
       storeTheme(updated.theme);
       applyTheme(updated.theme);
+      onThemeChange(updated.theme);
       onAccountUpdate({ ...account, preferences: updated });
       setProfile(current => current ? { ...current, preferences: updated } : current);
       setPreferencesStatus("Preferences saved.");
@@ -212,6 +243,7 @@ export function ProfilePage({ account, onAccountUpdate }: {
       if (savedPreferences) {
         setPreferences(current => current ? { ...current, theme: savedPreferences.theme } : current);
         applyTheme(savedPreferences.theme);
+        onThemeChange(savedPreferences.theme);
       }
       setPreferencesError(errorMessage(err));
     } finally {
@@ -220,10 +252,28 @@ export function ProfilePage({ account, onAccountUpdate }: {
   }
 
   return (
-    <main className="profile-page">
+    <main className={`workspace profile-workspace ${sidebarCollapsed ? "is-left-collapsed" : ""}`}>
+      <WorkspaceSidebar
+        account={account}
+        theme={theme}
+        onThemeChange={onThemeChange}
+        notebooks={notebooks}
+        loading={notebooksLoading}
+        collapsed={sidebarCollapsed}
+        signingOut={signingOut}
+        currentPage="profile"
+        onToggle={() => setSidebarCollapsed(value => !value)}
+        onSelect={notebook => location.assign(`/workspace?notebook=${encodeURIComponent(notebook.id)}`)}
+        onNotebookCreated={notebook => {
+          setNotebooks(list => [notebook, ...list]);
+          location.assign(`/workspace?notebook=${encodeURIComponent(notebook.id)}`);
+        }}
+        onSignOut={onSignOut}
+        onAccountUpdate={onAccountUpdate}
+      />
+      <div className="profile-page">
       <header className="profile-page__header">
         <div>
-          <a className="profile-back" href="/workspace"><ArrowLeft size={15} aria-hidden="true" />Back to workspace</a>
           <h1>Your profile</h1>
           <p className="text-muted">Your account, library, and workspace preferences in one place.</p>
         </div>
@@ -255,10 +305,10 @@ export function ProfilePage({ account, onAccountUpdate }: {
         </div>
 
         <div className="profile-hero__stats">
-          <StatTile icon={<FileText size={17} />} value={stats?.total_documents ?? "—"} label="Documents" />
-          <StatTile icon={<BookOpen size={17} />} value={stats?.total_sessions ?? "—"} label="Notebooks" />
-          <StatTile icon={<MessageSquare size={17} />} value={stats?.total_queries ?? "—"} label="Questions" />
-          <StatTile icon={<HardDrive size={17} />} value={formatBytes(stats?.storage_bytes)} label="Storage" />
+          <StatTile icon={<FileText size={17} />} value={stats?.total_documents ?? "—"} label="Documents" loading={loading} />
+          <StatTile icon={<BookOpen size={17} />} value={stats?.total_sessions ?? "—"} label="Notebooks" loading={loading} />
+          <StatTile icon={<MessageSquare size={17} />} value={stats?.total_queries ?? "—"} label="Questions" loading={loading} />
+          <StatTile icon={<HardDrive size={17} />} value={formatBytes(stats?.storage_bytes)} label="Storage" loading={loading} />
         </div>
       </section>
 
@@ -293,9 +343,10 @@ export function ProfilePage({ account, onAccountUpdate }: {
                     className="profile-select"
                     value={preferences.theme}
                     onChange={event => {
-                      const theme = event.target.value as ProfilePreferences["theme"];
-                      setPreferences({ ...preferences, theme });
-                      applyTheme(theme);
+                      const nextTheme = event.target.value as ProfilePreferences["theme"];
+                      setPreferences({ ...preferences, theme: nextTheme });
+                      onThemeChange(nextTheme);
+                      applyTheme(nextTheme);
                     }}
                   >
                     <option value="system">Match system</option>
@@ -339,7 +390,7 @@ export function ProfilePage({ account, onAccountUpdate }: {
               </div>
             </form>
           ) : (
-            <p className="profile-muted" role="status">Loading preferences…</p>
+            <PreferencesSkeleton />
           )}
         </section>
 
@@ -370,13 +421,12 @@ export function ProfilePage({ account, onAccountUpdate }: {
           </div>
 
           {loading ? (
-            <p className="profile-muted" role="status">Loading your documents…</p>
+            <DocumentListSkeleton rows={4} variant="cards" />
           ) : documents.length === 0 ? (
             <div className="profile-empty">
               <span className="profile-empty__icon" aria-hidden="true"><FileText size={22} /></span>
               <strong>No documents yet</strong>
               <p>Upload a PDF, text, or markdown file in a notebook and it will appear here.</p>
-              <a className="btn btn--secondary btn--sm" href="/workspace">Open workspace</a>
             </div>
           ) : (
             <>
@@ -391,6 +441,7 @@ export function ProfilePage({ account, onAccountUpdate }: {
             </>
           )}
         </section>
+      </div>
       </div>
     </main>
   );

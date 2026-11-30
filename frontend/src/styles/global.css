@@ -84,11 +84,6 @@ img { max-width: 100%; }
 .btn--full { width: 100%; }
 
 /* Spinner */
-.btn__spinner {
-  width: 16px; height: 16px; border: 2px solid currentColor;
-  border-right-color: transparent; border-radius: 50%;
-  animation: spin .6s linear infinite;
-}
 .btn__text--loading { opacity: .7; }
 @keyframes spin { to { transform: rotate(360deg); } }
 
@@ -673,8 +668,6 @@ img { max-width: 100%; }
 /* ══════════════════════════════════════════════════════════
    PAGE: Workspace
    ══════════════════════════════════════════════════════════ */
-.app-loading { margin: 48px auto; text-align: center; }
-
 .workspace {
   display: grid; grid-template-columns: minmax(175px, 235px) minmax(0, 1fr) minmax(205px, 270px);
   min-height: calc(100dvh - 68px);

@@ -7,6 +7,9 @@
   padding: clamp(22px, 3vw, 44px) clamp(20px, 3vw, 56px) 72px;
   display: grid; gap: clamp(18px, 2vw, 24px);
 }
+.profile-workspace { grid-template-columns: var(--sidebar-w) minmax(0, 1fr); }
+.profile-workspace.is-left-collapsed { grid-template-columns: 52px minmax(0, 1fr); }
+.profile-workspace > .profile-page { grid-column: 2; min-width: 0; max-height: 100dvh; overflow-y: auto; }
 .profile-page__header { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
 .profile-page__header h1 { margin-top: 10px; font-size: clamp(1.65rem, 3vw, 2.15rem); letter-spacing: -.5px; }
 .profile-page__header p { margin-top: 6px; }
@@ -127,7 +130,10 @@
 .profile-select {
   width: 100%; min-width: 0; color: var(--ink); cursor: pointer;
   border: 1px solid #bfcfc5; border-radius: var(--radius-sm);
-  padding: 11px 12px; background: white;
+  padding: 11px 38px 11px 12px; background-color: white;
+  appearance: none; -webkit-appearance: none;
+  background-image: url("data:image/svg+xml;charset=UTF-8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%23536762' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat; background-position: right 12px center; background-size: 15px;
   transition: border-color var(--transition), box-shadow var(--transition);
 }
 .profile-select:focus {
@@ -191,6 +197,8 @@
   .profile-document-list { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 640px) {
+  .profile-workspace { display: flex; flex-direction: column; height: auto; min-height: 100dvh; }
+  .profile-workspace > .profile-page { max-height: none; overflow: visible; }
   .profile-card { padding: 20px; }
   .profile-hero { padding: 20px; }
   .profile-hero__identity { flex-direction: column; align-items: flex-start; gap: 14px; }

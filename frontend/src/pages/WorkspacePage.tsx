@@ -1,13 +1,16 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
-import { ArrowUp, BookOpen, Check, Copy, MessageSquare, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen, Sparkles } from "lucide-react";
+import { ArrowUp, BookOpen, Check, ChevronDown, Copy, MessageSquare, Sparkles } from "lucide-react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { api, errorMessage, type Answer, type Notebook, type Persona, type PersonaSelection, type SourceDocument, type Turn } from "../api";
+import { api, errorMessage, type Account, type Answer, type Notebook, type Persona, type PersonaSelection, type SourceDocument, type Turn } from "../api";
+import type { ThemePreference } from "../theme";
 import { Button } from "../components/Button";
 import { EmptyState } from "../components/EmptyState";
+import { ConversationSkeleton, LoadingDots, WorkspaceSkeleton } from "../components/Loading";
 import { Alert } from "../components/Alert";
 import { SourcePanel } from "../components/SourcePanel";
 import { PersonaSelector } from "../components/PersonaSelector";
+import { WorkspaceSidebar } from "../components/WorkspaceSidebar";
 
 const nameOf = (notebook: Notebook) => notebook.title || "Untitled notebook";
 const suggestions = ["Summarize the key takeaways", "What are the main themes?", "Which details should I pay attention to?"];
@@ -23,24 +26,7 @@ function readFlag(key: string) {
 }
 
 function writeFlag(key: string, value: boolean) {
-  try {
-    localStorage.setItem(key, value ? "1" : "0");
-  } catch {
-    // Storage can be unavailable in private or embedded contexts.
-  }
-}
-
-function PaneControls({ leftCollapsed, rightCollapsed, onToggleLeft, onToggleRight }: {
-  leftCollapsed: boolean; rightCollapsed: boolean; onToggleLeft: () => void; onToggleRight: () => void;
-}) {
-  return <div className="pane-controls">
-    <button type="button" className="icon-button" onClick={onToggleLeft} aria-label={leftCollapsed ? "Show notebooks sidebar" : "Hide notebooks sidebar"} title={leftCollapsed ? "Show notebooks" : "Hide notebooks"}>
-      {leftCollapsed ? <PanelLeftOpen size={17} aria-hidden="true" /> : <PanelLeftClose size={17} aria-hidden="true" />}
-    </button>
-    <button type="button" className="icon-button" onClick={onToggleRight} aria-label={rightCollapsed ? "Show sources sidebar" : "Hide sources sidebar"} title={rightCollapsed ? "Show sources" : "Hide sources"}>
-      {rightCollapsed ? <PanelRightOpen size={17} aria-hidden="true" /> : <PanelRightClose size={17} aria-hidden="true" />}
-    </button>
-  </div>;
+  try { localStorage.setItem(key, value ? "1" : "0"); } catch { /* Storage may be unavailable. */ }
 }
 
 function ConversationTurn({ question, response }: { question: string; response?: Answer }) {
@@ -57,23 +43,24 @@ function ConversationTurn({ question, response }: { question: string; response?:
       <div className="answer-heading"><span className="assistant-mark"><Sparkles size={15} aria-hidden="true" /></span><strong>Notebook assistant</strong></div>
       {response ? <>
         <div className="answer markdown"><Markdown remarkPlugins={[remarkGfm]}>{response.answer}</Markdown></div>
-        {response.sources.length > 0 ? <div className="citations"><span className="message-label">Sources · {response.sources.length}</span>{response.sources.map((source, index) => <details key={index}>
-          <summary><span className="citation-number">{index + 1}</span>{source.doc_name || "Document"}{source.page != null && <span className="citation-page">Page {source.page}</span>}</summary>
-          <p>{source.excerpt || "No excerpt available for this source."}</p>
-        </details>)}</div> : <small>No document excerpts were cited for this answer.</small>}
+        {response.sources.length > 0 ? <details className="citations">
+          <summary><span>Sources</span><span className="citations__count">{response.sources.length}</span><ChevronDown size={15} aria-hidden="true" /></summary>
+          <div className="citations__list">{response.sources.map((source, index) => <details className="citations__item" key={index}>
+            <summary><span className="citation-number">{index + 1}</span><span className="citation-name">{source.doc_name || "Document"}</span>{source.page != null && <span className="citation-page">Page {source.page}</span>}</summary>
+            <p>{source.excerpt || "No excerpt available for this source."}</p>
+          </details>)}</div>
+        </details> : <small>No document excerpts were cited for this answer.</small>}
         <div className="answer-actions"><button type="button" className="copy-button" onClick={async () => { try { await navigator.clipboard.writeText(response.answer); setCopied(true); setCopyError(""); } catch { setCopyError("Could not copy. Select the answer text to copy it."); } }}>{copied ? <Check size={14} /> : <Copy size={14} />}{copied ? "Copied" : "Copy answer"}</button><span role="status">{copyError}</span></div>
-      </> : <div className="thinking" role="status"><span className="thinking-dots" aria-hidden="true"><i /><i /><i /></span>Looking through your sources…</div>}
+      </> : <div className="thinking" role="status"><LoadingDots />Looking through your sources…</div>}
     </div>
   </article>;
 }
 
-function NotebookPanel({ notebook, active, personas, leftCollapsed, rightCollapsed, onToggleLeft, onToggleRight }: {
+function NotebookPanel({ notebook, active, personas, rightCollapsed, onToggleRight }: {
   notebook: Notebook;
   active: boolean;
   personas: Persona[];
-  leftCollapsed: boolean;
   rightCollapsed: boolean;
-  onToggleLeft: () => void;
   onToggleRight: () => void;
 }) {
   const id = useId();
@@ -134,13 +121,12 @@ function NotebookPanel({ notebook, active, personas, leftCollapsed, rightCollaps
         <div className="conversation-head__actions">
           <span className={`chat-availability ${ready ? "is-ready" : ""}`}><span />{ready ? `${readyCount} source${readyCount === 1 ? "" : "s"} ready` : "Waiting for sources"}</span>
           <PersonaSelector personas={personas} value={persona} onChange={setPersona} />
-          <PaneControls leftCollapsed={leftCollapsed} rightCollapsed={rightCollapsed} onToggleLeft={onToggleLeft} onToggleRight={onToggleRight} />
         </div>
       </header>
       {actionError && <Alert className="banner">{actionError}</Alert>}
-      <div className="messages" ref={messages} role="log" aria-label="Conversation" aria-live="polite" aria-busy={!!pendingQuestion} onScroll={() => { const el = messages.current; if (el) nearBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 100; }}>
+      <div className="messages" ref={messages} role="log" aria-label="Conversation" aria-live="polite" aria-busy={!!pendingQuestion || (!turns && !historyError)} onScroll={() => { const el = messages.current; if (el) nearBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 100; }}>
         {historyError && <Alert>{historyError} <Button size="sm" variant="secondary" onClick={() => setHistoryRefresh(v => v + 1)}>Retry history</Button></Alert>}
-        {!turns && !historyError && <EmptyState title="Loading conversation…" />}
+        {!turns && !historyError && <ConversationSkeleton />}
         {turns?.length === 0 && !pendingQuestion && <div className="chat-welcome"><div className="welcome-icon"><BookOpen size={30} strokeWidth={1.5} aria-hidden="true" /></div><span className="kicker">FROM INFORMATION TO INSIGHT</span><h2>Your documents. A new perspective.</h2><p>{ready ? "Ask a question, connect ideas, or get a clear summary. Every conversation starts with your sources." : "Add your sources, then ask questions and explore the ideas inside. Your answers and citations will appear here."}</p><div className="suggestions">{suggestions.map(prompt => <button type="button" key={prompt} disabled={!ready} onClick={() => { setQuestion(prompt); textarea.current?.focus(); }}><MessageSquare size={16} aria-hidden="true" /><span>{prompt}</span><span aria-hidden="true">↗</span></button>)}</div></div>}
         {turns?.map((turn, index) => <ConversationTurn key={index} {...turn} />)}
         {pendingQuestion && <ConversationTurn question={pendingQuestion} />}
@@ -154,98 +140,20 @@ function NotebookPanel({ notebook, active, personas, leftCollapsed, rightCollaps
         <div className="composer-meta"><small id={`${id}-hint`}>{ready ? "Check citations to verify important details." : "Sources become available when processing finishes."}</small><small className="keyboard-hint">Enter to send · Shift + Enter for a new line</small></div>
       </form>
     </section>
-    <SourcePanel notebookId={notebook.id} active={active} collapsed={rightCollapsed} onExpand={onToggleRight} onDocuments={setDocuments} />
+    <SourcePanel notebookId={notebook.id} active={active} collapsed={rightCollapsed} onExpand={onToggleRight} onCollapse={onToggleRight} onDocuments={setDocuments} />
   </div>;
-}
-
-/* ——— Create Notebook Dialog ——— */
-
-function CreateNotebookDialog({
-  onCreate,
-}: {
-  onCreate: (notebook: Notebook) => void;
-}) {
-  const dialog = useRef<HTMLDialogElement>(null);
-  const form = useRef<HTMLFormElement>(null);
-  const id = useId();
-  const [error, setError] = useState("");
-  const [saving, setSaving] = useState(false);
-
-  async function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const title = String(
-      new FormData(event.currentTarget).get("title")
-    ).trim();
-    if (!title) {
-      setError("Enter a notebook name.");
-      return;
-    }
-    setSaving(true);
-    setError("");
-    try {
-      onCreate(await api.createNotebook(title));
-      dialog.current?.close();
-    } catch (err) {
-      setError(errorMessage(err));
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  return (
-    <>
-      <Button
-        variant="secondary"
-        size="sm"
-        aria-label="New notebook"
-        onClick={() => {
-          setError("");
-          form.current?.reset();
-          dialog.current?.showModal();
-        }}
-      >
-        + New
-      </Button>
-      <dialog
-        ref={dialog}
-        aria-labelledby={`${id}-title`}
-        onCancel={(e) => {
-          if (saving) e.preventDefault();
-        }}
-      >
-        <form ref={form} onSubmit={submit}>
-          <h2 id={`${id}-title`}>New notebook</h2>
-          <label htmlFor={`${id}-name`}>Notebook name</label>
-          <input
-            id={`${id}-name`}
-            name="title"
-            required
-            maxLength={120}
-            placeholder="e.g. Research notes"
-          />
-          {error && <Alert>{error}</Alert>}
-          <div className="dialog-actions">
-            <Button
-              variant="secondary"
-              disabled={saving}
-              type="button"
-              onClick={() => dialog.current?.close()}
-            >
-              Cancel
-            </Button>
-            <Button type="submit" loading={saving}>
-              Create notebook
-            </Button>
-          </div>
-        </form>
-      </dialog>
-    </>
-  );
 }
 
 /* ——— Main Workspace ——— */
 
-export function WorkspacePage() {
+export function WorkspacePage({ account, theme, onThemeChange, signingOut, onSignOut, onAccountUpdate }: {
+  account: Account;
+  theme: ThemePreference;
+  onThemeChange: (theme: ThemePreference) => void;
+  signingOut: boolean;
+  onSignOut: () => void;
+  onAccountUpdate: (account: Account) => void;
+}) {
   const [notebooks, setNotebooks] = useState<Notebook[]>([]);
   const [personas, setPersonas] = useState<Persona[]>([]);
   const [selected, setSelected] = useState<string>();
@@ -283,7 +191,10 @@ export function WorkspacePage() {
       .notebooks(controller.signal)
       .then((list) => {
         setNotebooks(list);
-        if (list[0]) select(list[0].id);
+        const requestedNotebook = new URLSearchParams(location.search).get("notebook");
+        const initial = list.find(notebook => notebook.id === requestedNotebook) ?? list[0];
+        if (initial) select(initial.id);
+        if (requestedNotebook) history.replaceState(null, "", "/workspace");
       })
       .catch((err) => {
         if (!controller.signal.aborted) setError(errorMessage(err));
@@ -299,43 +210,10 @@ export function WorkspacePage() {
 
   return (
     <main className={`workspace ${leftCollapsed ? "is-left-collapsed" : ""} ${rightCollapsed ? "is-right-collapsed" : ""}`}>
-      <aside className={`sidebar ${leftCollapsed ? "is-collapsed" : ""}`} aria-label="Notebooks">
-        {leftCollapsed ? (
-          <div className="pane-rail">
-            <button type="button" className="icon-button" onClick={toggleLeft} aria-label="Show notebooks sidebar" title="Show notebooks">
-              <PanelLeftOpen size={17} aria-hidden="true" />
-            </button>
-          </div>
-        ) : (
-          <>
-            <div className="section-title">
-              <h2>Notebooks <span className="count">{notebooks.length}</span></h2>
-              {!loading && (
-                <CreateNotebookDialog
-                  onCreate={(notebook) => {
-                    setNotebooks((list) => [notebook, ...list]);
-                    select(notebook.id);
-                  }}
-                />
-              )}
-            </div>
-            <nav id="notebooks" aria-label="Your notebooks">
-              {notebooks.map((notebook) => (
-                <button
-                  className="notebook"
-                  key={notebook.id}
-                  aria-current={
-                    notebook.id === selected ? true : undefined
-                  }
-                  onClick={() => select(notebook.id)}
-                >
-                  <BookOpen size={17} aria-hidden="true" /><span>{nameOf(notebook)}</span>
-                </button>
-              ))}
-            </nav>
-          </>
-        )}
-      </aside>
+      <WorkspaceSidebar account={account} theme={theme} onThemeChange={onThemeChange} notebooks={notebooks} loading={loading} collapsed={leftCollapsed} signingOut={signingOut} selectedId={selected}
+        onToggle={toggleLeft} onSelect={notebook => select(notebook.id)}
+        onNotebookCreated={notebook => { setNotebooks(list => [notebook, ...list]); select(notebook.id); }}
+        onSignOut={onSignOut} onAccountUpdate={onAccountUpdate} />
       {notebooks
         .filter(({ id }) => opened.includes(id))
         .map((notebook) => (
@@ -344,9 +222,7 @@ export function WorkspacePage() {
             notebook={notebook}
             active={selected === notebook.id}
             personas={personas}
-            leftCollapsed={leftCollapsed}
             rightCollapsed={rightCollapsed}
-            onToggleLeft={toggleLeft}
             onToggleRight={toggleRight}
           />
         ))}
@@ -358,12 +234,9 @@ export function WorkspacePage() {
               <h1>Your workspace</h1>
               <p className="conversation-head__subtitle">Notebooks keep your sources and questions together.</p>
             </div>
-            <div className="conversation-head__actions">
-              <PaneControls leftCollapsed={leftCollapsed} rightCollapsed={rightCollapsed} onToggleLeft={toggleLeft} onToggleRight={toggleRight} />
-            </div>
           </header>
           {error && <Alert className="banner">{error}</Alert>}
-          {loading && <EmptyState title="Loading notebooks…" />}
+          {loading && <WorkspaceSkeleton />}
           {!loading && !error && (
             <EmptyState
               title="Create your first notebook"

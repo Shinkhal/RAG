@@ -79,8 +79,11 @@
 [data-theme="dark"] .composer textarea,
 [data-theme="dark"] dialog input {
   color: var(--ink);
-  background: var(--field-bg);
+  background-color: var(--field-bg);
   border-color: var(--field-border);
+}
+[data-theme="dark"] .profile-select {
+  background-image: url("data:image/svg+xml;charset=UTF-8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%239fb3a8' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
 }
 [data-theme="dark"] .input-group__field::placeholder,
 [data-theme="dark"] .composer textarea::placeholder,
@@ -210,6 +213,14 @@
 [data-theme="dark"] .workspace .sidebar {
   background: #101915;
 }
+[data-theme="dark"] .sidebar-appearance:hover,
+[data-theme="dark"] .sidebar-account:hover,
+[data-theme="dark"] .sidebar-signout:hover:not(:disabled) {
+  background: var(--bg-tint);
+}
+[data-theme="dark"] .sidebar-account.is-current {
+  background: var(--green-light);
+}
 [data-theme="dark"] .workspace .sources-panel {
   background: #111a16;
 }
@@ -266,7 +277,10 @@
 [data-theme="dark"] .citation-number {
   background: #24352d;
 }
-[data-theme="dark"] .citations p {
+[data-theme="dark"] .citations__count {
+  background: #24352d;
+}
+[data-theme="dark"] .citations__item p {
   background: var(--bg-tint);
 }
 [data-theme="dark"] .dropzone {

@@ -1,4 +1,5 @@
 import type { ButtonHTMLAttributes } from "react";
+import { Spinner } from "./Loading";
 
 interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
   variant?: "primary" | "secondary" | "ghost";
@@ -29,10 +30,8 @@ export function Button({
     .join(" ");
 
   return (
-    <button className={classes} disabled={disabled || loading} {...props}>
-      {loading ? (
-        <span className="btn__spinner" aria-hidden="true" />
-      ) : null}
+    <button className={classes} disabled={disabled || loading} aria-busy={loading || undefined} {...props}>
+      {loading ? <Spinner size="sm" /> : null}
       <span className={loading ? "btn__text--loading" : ""}>{children}</span>
     </button>
   );

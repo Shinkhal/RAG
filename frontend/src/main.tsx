@@ -1,7 +1,7 @@
 import { StrictMode, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { Topbar } from "./components/Topbar";
 import { Alert } from "./components/Alert";
+import { PageLoader } from "./components/Loading";
 import { LandingPage } from "./pages/LandingPage";
 import { AuthPage } from "./pages/AuthPage";
 import { ForgotPasswordPage } from "./pages/ForgotPasswordPage";
@@ -9,11 +9,12 @@ import { ResetPasswordPage } from "./pages/ResetPasswordPage";
 import { WorkspacePage } from "./pages/WorkspacePage";
 import { ProfilePage } from "./pages/ProfilePage";
 import { api, ApiError, errorMessage, type Account } from "./api";
-import { applyStoredTheme, syncThemeFromPreferences } from "./theme";
+import { applyStoredTheme, getStoredTheme, syncThemeFromPreferences, type ThemePreference } from "./theme";
 import "./styles/global.css";
 import "./styles/workspace.css";
 import "./styles/profile.css";
 import "./styles/theme.css";
+import "./styles/loaders.css";
 
 // Apply the remembered theme before React paints the first view.
 applyStoredTheme();
@@ -25,6 +26,7 @@ function App() {
   const [error, setError] = useState("");
   const [signingOut, setSigningOut] = useState(false);
   const [view, setView] = useState<View>("loading");
+  const [themePreference, setThemePreference] = useState<ThemePreference>(() => getStoredTheme());
   const path = location.pathname;
 
   useEffect(() => {
@@ -35,6 +37,7 @@ function App() {
         .account(controller.signal)
         .then((acc) => {
           syncThemeFromPreferences(acc.preferences);
+          if (acc.preferences?.theme) setThemePreference(acc.preferences.theme);
           location.replace("/workspace");
         })
         .catch(() => {
@@ -62,6 +65,7 @@ function App() {
         .account(controller.signal)
         .then((acc) => {
           syncThemeFromPreferences(acc.preferences);
+          if (acc.preferences?.theme) setThemePreference(acc.preferences.theme);
           location.replace("/workspace");
         })
         .catch((err) => {
@@ -80,6 +84,7 @@ function App() {
         .account(controller.signal)
         .then((acc) => {
           syncThemeFromPreferences(acc.preferences);
+          if (acc.preferences?.theme) setThemePreference(acc.preferences.theme);
           setAccount(acc);
           setView(path === "/profile" ? "profile" : "workspace");
         })
@@ -128,22 +133,10 @@ function App() {
 
   return (
     <>
-      <Topbar
-        account={account}
-        signingOut={signingOut}
-        onSignOut={signOut}
-        onAccountUpdate={setAccount}
-      />
       {error && <Alert className="app-banner">{error}</Alert>}
-      {view === "loading" && (
-        <div className="app-loading">
-          <p className="text-muted" role="status">
-            Loading workspace…
-          </p>
-        </div>
-      )}
-      {view === "workspace" && account && <WorkspacePage />}
-      {view === "profile" && account && <ProfilePage account={account} onAccountUpdate={setAccount} />}
+      {view === "loading" && <PageLoader />}
+      {view === "workspace" && account && <WorkspacePage account={account} theme={themePreference} onThemeChange={setThemePreference} signingOut={signingOut} onSignOut={signOut} onAccountUpdate={setAccount} />}
+      {view === "profile" && account && <ProfilePage account={account} theme={themePreference} onThemeChange={setThemePreference} signingOut={signingOut} onSignOut={signOut} onAccountUpdate={setAccount} />}
     </>
   );
 }

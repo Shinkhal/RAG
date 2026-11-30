@@ -1,0 +1,9 @@
+User-agent: *
+Allow: /$
+Disallow: /workspace
+Disallow: /profile
+Disallow: /login
+Disallow: /signup
+Disallow: /forgot-password
+Disallow: /reset-password
+Disallow: /api/

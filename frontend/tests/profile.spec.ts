@@ -82,6 +82,9 @@ async function mockProfile(page: Page) {
     }
     if (path.endsWith("/auth/profile")) return route.fulfill({ json: { ...profile, preferences } });
     if (path.endsWith("/personas")) return route.fulfill({ json: personas });
+    if (path.endsWith("/sessions")) return route.fulfill({ json: [{ id: "session-1", title: "Product research" }, { id: "session-2", title: "Meeting notes" }] });
+    if (path.includes("/sessions/session-1/history")) return route.fulfill({ json: [] });
+    if (path.includes("/sessions/session-1/documents")) return route.fulfill({ json: profile.documents });
     return route.fulfill({ status: 404, json: { detail: "Not found" } });
   });
 
@@ -94,6 +97,9 @@ test("profile page shows account, uploads, and preferences without password cont
   await page.goto("/profile");
 
   await expect(page.getByRole("heading", { name: "Your profile" })).toBeVisible();
+  await expect(page.getByRole("navigation", { name: "Your notebooks" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Product research" })).toBeVisible();
+  await expect(page.getByRole("link", { name: /Back to workspace/ })).toHaveCount(0);
   await expect(page.getByRole("heading", { name: "Alex Morgan" })).toBeVisible();
   await expect(page.getByText("alex@example.com").first()).toBeVisible();
   await expect(page.getByText("Joined Jan 15, 2025")).toBeVisible();
@@ -149,13 +155,14 @@ test("profile page shows an empty library state", async ({ page }) => {
       });
     }
     if (path.endsWith("/personas")) return route.fulfill({ json: personas });
+    if (path.endsWith("/sessions")) return route.fulfill({ json: [{ id: "session-1", title: "Product research" }] });
     return route.fulfill({ status: 404, json: { detail: "Not found" } });
   });
 
   await page.goto("/profile");
 
   await expect(page.getByText("No documents yet")).toBeVisible();
-  await expect(page.getByRole("link", { name: "Open workspace" })).toBeVisible();
+  await expect(page.getByRole("navigation", { name: "Your notebooks" })).toBeVisible();
 });
 
 for (const width of [1440, 820, 390]) {

@@ -79,7 +79,10 @@ test("chat renders Markdown and citations, restores failed questions, and preser
   await input.press("Enter");
   await expect(page.getByRole("heading", { name: "Key findings" })).toBeVisible();
   await expect(page.locator(".answer strong")).toHaveText("three priorities");
-  await page.locator(".citations summary").click();
+  await expect(page.locator(".citations")).not.toHaveAttribute("open", "");
+  await expect(page.locator(".citations > summary")).toContainText("Sources");
+  await page.locator(".citations > summary").click();
+  await page.locator(".citations__item > summary").click();
   await expect(page.getByText("Participants preferred clear feedback and simple navigation.")).toBeVisible();
   state.failQuery();
   await input.fill("Explain the feedback");
@@ -114,7 +117,7 @@ test("a persona selected in chat is sent with the question", async ({ page }) =>
   expect(state.lastQuery()?.persona).toEqual({ persona_id: "concise", intensity: 0.6 });
 });
 
-test("topbar theme toggle cycles light, dark, and system", async ({ page }) => {
+test("sidebar appearance toggle cycles light, dark, and system", async ({ page }) => {
   await mockWorkspace(page);
   let preferences = {
     theme: "system",
@@ -127,6 +130,8 @@ test("topbar theme toggle cycles light, dark, and system", async ({ page }) => {
   });
 
   const toggle = page.getByRole("button", { name: /Switch color mode/ });
+  await expect(page.locator(".topbar")).toHaveCount(0);
+  await expect(page.locator(".sidebar-footer")).toBeVisible();
   await expect(toggle).toHaveAttribute("aria-label", /currently System/);
 
   await toggle.click();
@@ -145,6 +150,8 @@ test("topbar theme toggle cycles light, dark, and system", async ({ page }) => {
 test("sidebars collapse, expand, and remember their state", async ({ page }) => {
   await mockWorkspace(page, [ready]);
 
+  await expect(page.locator(".conversation-head .pane-controls")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Hide notebooks sidebar" })).toBeVisible();
   await page.getByRole("button", { name: "Hide notebooks sidebar" }).click();
   await expect(page.locator(".workspace")).toHaveClass(/is-left-collapsed/);
   await expect(page.getByRole("navigation", { name: "Your notebooks" })).toHaveCount(0);
@@ -188,6 +195,7 @@ test("profile page updates the account name", async ({ page }) => {
       return route.fulfill({ json: profile() });
     }
     if (path.endsWith("/personas")) return route.fulfill({ json: [] });
+    if (path.endsWith("/sessions")) return route.fulfill({ json: [{ id: "research", title: "Product research" }] });
     return route.fulfill({ status: 404, json: { detail: "Not found" } });
   });
 
@@ -198,7 +206,8 @@ test("profile page updates the account name", async ({ page }) => {
   await page.getByLabel("First name").fill("Alexa");
   await page.getByRole("button", { name: "Save changes" }).click();
   await expect(page.getByText("Profile updated.")).toBeVisible();
-  await expect(page.getByRole("link", { name: "Alexa Morgan" })).toBeVisible();
+  await page.getByRole("button", { name: "Product research", exact: true }).click();
+  await expect(page.getByRole("link", { name: /Alexa Morgan/ })).toBeVisible();
 
   // Password management is no longer part of the profile page.
   await expect(page.getByRole("heading", { name: "Password" })).toHaveCount(0);
