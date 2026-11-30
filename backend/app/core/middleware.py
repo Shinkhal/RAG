@@ -4,6 +4,7 @@ from fastapi import Request, Response
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.types import ASGIApp
 
+from app.utils.client_ip import client_ip as resolve_client_ip
 from app.utils.logger import (
     get_logger,
     get_request_id,
@@ -28,7 +29,7 @@ class RequestLoggingMiddleware(BaseHTTPMiddleware):
         request_id = get_request_id()
         method = request.method
         path = request.url.path
-        client_ip = request.client.host if request.client else None
+        client_address = resolve_client_ip(request)
         user_agent = request.headers.get("user-agent")
         started = time.perf_counter()
 
@@ -45,7 +46,7 @@ class RequestLoggingMiddleware(BaseHTTPMiddleware):
                     "method": method,
                     "path": path,
                     "duration_ms": duration_ms,
-                    "client_ip": client_ip,
+                    "client_ip": client_address,
                     "user_agent": user_agent,
                 },
             )
@@ -64,7 +65,7 @@ class RequestLoggingMiddleware(BaseHTTPMiddleware):
                         "path": path,
                         "status_code": response.status_code,
                         "duration_ms": duration_ms,
-                        "client_ip": client_ip,
+                        "client_ip": client_address,
                         "user_agent": user_agent,
                     },
                 )

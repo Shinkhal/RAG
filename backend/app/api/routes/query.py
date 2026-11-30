@@ -32,8 +32,16 @@ logger = get_logger("retrieval")
 FALLBACK_TOPIC_THRESHOLD = 0.1
 
 SUMMARY_KEYWORDS = [
-    "summarize", "summary", "summarise", "brief", "overview",
-    "recap", "tldr", "tl;dr", "key points", "main points"
+    "summarize",
+    "summary",
+    "summarise",
+    "brief",
+    "overview",
+    "recap",
+    "tldr",
+    "tl;dr",
+    "key points",
+    "main points",
 ]
 
 
@@ -87,35 +95,27 @@ async def handle_summary_request(
     from app.clients.redis_cache import redis_cache
     from app.llms.prompts import build_summary_prompt
 
-    # Try to get document context from memory
-    document_id = None
-    if request.filters and request.filters.get("doc_ids"):
-        document_id = request.filters["doc_ids"][0]
-    else:
-        # Try to get the most recent document from session
-        stmt = (
-            select(Document)
-            .where(Document.session_id == request.session_id,
-                Document.user_id == request.user_id,
-                Document.status == "processed",
-            )
-            .order_by(Document.created_at.desc())
-            .limit(1)
+    settings = get_settings()
+    selected_ids = request.filters.get("doc_ids") if request.filters else None
+    stmt = (
+        select(Document)
+        .where(
+            Document.session_id == request.session_id,
+            Document.user_id == request.user_id,
+            Document.status == "processed",
         )
-        result = await repo.session.execute(stmt)
-        doc = result.scalar_one_or_none()
-        if doc:
-            document_id = doc.id
+        .order_by(Document.created_at)
+    )
+    if selected_ids:
+        stmt = stmt.where(Document.id.in_(selected_ids))
+    result = await repo.session.execute(stmt)
+    documents = list(result.scalars().all())
+    if selected_ids and {doc.id for doc in documents} != set(selected_ids):
+        raise HTTPException(status_code=404, detail="One or more documents were not found")
 
-    document = None
-    if document_id:
-        document = await repo.get_document(document_id, request.user_id)
-        if not document or document.session_id != request.session_id:
-            raise HTTPException(status_code=404, detail="Document not found")
-
-    if not document_id:
+    if not documents:
         return QueryResponse(
-            answer="No document found to summarize. Please upload a document first.",
+            answer="No ready documents found in this notebook to summarize. Please upload and process a document first.",
             sources=[],
             metadata=QueryMetadata(
                 llm_used="none",
@@ -128,32 +128,39 @@ async def handle_summary_request(
             ),
         )
 
-    # Get context from memory
-    doc_context = await redis_cache.get_document_context(document_id)
+    per_document_budget = max(1, settings.summary_context_chars // len(documents))
+    context_parts: list[str] = []
+    sources: list[SourceReference] = []
+    truncated_any = False
+    for document in documents:
+        doc_context = await redis_cache.get_document_context(document.id)
+        if doc_context:
+            full_text = str(doc_context.get("full_text", ""))
+        else:
+            chunks = await repo.get_all_document_chunks(document.id, request.user_id)
+            full_text = "\n\n".join(c.content for c in chunks)
+        if not full_text:
+            continue
+        document_name = _document_display_name(document, doc_context)
+        excerpt = full_text[:per_document_budget]
+        truncated_any |= len(excerpt) < len(full_text)
+        context_parts.append(f"Source document: {document_name}\n\n{excerpt}")
+        sources.append(
+            SourceReference(doc_id=document.id, doc_name=document_name, excerpt=excerpt[:350])
+        )
 
-    if doc_context:
-        full_text = doc_context["full_text"]
-    else:
-        # Fallback: retrieve all chunks
-        chunks = await repo.get_all_document_chunks(document_id, request.user_id)
-        if not chunks:
-            return QueryResponse(
-                answer="Could not find document content.",
-                sources=[],
-                metadata=QueryMetadata(
-                    llm_used="none",
-                    subscription_tier=request.subscription_tier,
-                    tokens_used=0,
-                    processing_time_ms=int((time.time() - start_time) * 1000),
-                    cached=False,
-                ),
-            )
-        full_text = "\n\n".join(c.content for c in chunks)
-
-    document_name = _document_display_name(document, doc_context)
-
-    # Truncate to model context limit
-    truncated = full_text[:50000]
+    if not context_parts:
+        return QueryResponse(
+            answer="The ready documents in this notebook have no readable content to summarize.",
+            sources=[],
+            metadata=QueryMetadata(
+                llm_used="none",
+                subscription_tier=request.subscription_tier,
+                tokens_used=0,
+                processing_time_ms=int((time.time() - start_time) * 1000),
+                cached=False,
+            ),
+        )
 
     # Build summary prompt
     system_prompt, user_prompt_template = build_summary_prompt(
@@ -163,7 +170,15 @@ async def handle_summary_request(
     )
 
     # Fill in the context placeholder in the user prompt template
-    named_context = f"Source document: {document_name}\n\n{truncated}"
+    coverage_note = (
+        f"Coverage note: this summary includes {len(context_parts)} ready document(s) from the current notebook. "
+        + (
+            "Some source text was truncated to fit the context budget."
+            if truncated_any
+            else "All readable source text fit the context budget."
+        )
+    )
+    named_context = "\n\n".join(context_parts) + f"\n\n{coverage_note}"
     user_prompt = user_prompt_template.replace("{context}", named_context)
 
     # Generate summary using _generate directly — grounded_answer() would
@@ -177,7 +192,7 @@ async def handle_summary_request(
 
     return QueryResponse(
         answer=answer,
-        sources=[SourceReference(doc_id=document_id, doc_name=document_name, excerpt=truncated[:350])],
+        sources=sources,
         metadata=QueryMetadata(
             persona_applied=request.persona.persona_id if request.persona else None,
             persona_intensity=request.persona.intensity if request.persona else None,
@@ -199,9 +214,11 @@ async def post_query(
 ) -> QueryResponse:
     request = QueryRequest(**data.model_dump(), user_id=user_id)
     result = await query_rag(request, session)
-    session.add(ConversationTurn(
-        session_id=data.session_id, question=data.query, response=result.model_dump(mode="json")
-    ))
+    session.add(
+        ConversationTurn(
+            session_id=data.session_id, question=data.query, response=result.model_dump(mode="json")
+        )
+    )
     await session.commit()
     return result
 
@@ -271,9 +288,7 @@ async def query_rag(
         logger.warning("Low confidence retrieval debug: %s", chunks_result.debug)
     top_score = chunks_with_scores[0][1] if chunks_with_scores else None
     confidence = (
-        chunks_with_scores[0][0].get("vector_score", top_score)
-        if chunks_with_scores
-        else None
+        chunks_with_scores[0][0].get("vector_score", top_score) if chunks_with_scores else None
     )
 
     external_results: list[ExternalSearchResult] = []

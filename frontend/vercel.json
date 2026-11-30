@@ -5,10 +5,6 @@
   "buildCommand": "npm run build",
   "outputDirectory": "dist",
   "rewrites": [
-    {
-      "source": "/api/:path*",
-      "destination": "https://REPLACE-WITH-BACKEND-HOST.example.com/api/:path*"
-    },
     { "source": "/workspace", "destination": "/index.html" },
     { "source": "/profile", "destination": "/index.html" },
     { "source": "/login", "destination": "/index.html" },

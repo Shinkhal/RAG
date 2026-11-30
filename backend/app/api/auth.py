@@ -1,3 +1,4 @@
+import asyncio
 import hashlib
 import re
 import secrets
@@ -5,13 +6,14 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.concurrency import run_in_threadpool
 
+from app.clients.redis_cache import redis_cache
 from app.config.env_config import get_settings
 from app.db import get_session
 from app.db.models import Account, LoginSession, PasswordResetToken
@@ -24,6 +26,7 @@ from app.utils.passwords import PASSWORD_MAX_LENGTH, password_policy_error
 router = APIRouter()
 SESSION_AGE = timedelta(days=7)
 RESET_TOKEN_AGE = timedelta(minutes=30)
+RESET_EMAIL_COOLDOWN_SECONDS = 300
 HASH_ITERATIONS = 600_000
 DUMMY_HASH = f"pbkdf2_sha256${HASH_ITERATIONS}${'00' * 16}${'00' * 32}"
 
@@ -139,7 +142,7 @@ async def current_user_id(account: Account = Depends(current_account)) -> str:
 
 
 async def _start_session(
-    db: AsyncSession, account: Account, request: Request, response: Response
+    db: AsyncSession, account: Account, request: Request, response: Response, *, commit: bool = True
 ) -> AccountResponse:
     token = secrets.token_urlsafe(32)
     now = datetime.now(UTC)
@@ -155,7 +158,8 @@ async def _start_session(
             token_hash=_token_hash(token), account_id=account.id, expires_at=now + SESSION_AGE
         )
     )
-    await db.commit()
+    if commit:
+        await db.commit()
     response.set_cookie(
         _cookie_name(),
         token,
@@ -249,9 +253,7 @@ async def change_password(
     account: Account = Depends(current_account),
     db: AsyncSession = Depends(get_session),
 ) -> AccountResponse:
-    valid = await run_in_threadpool(
-        _verify_password, data.current_password, account.password_hash
-    )
+    valid = await run_in_threadpool(_verify_password, data.current_password, account.password_hash)
     if not valid:
         raise HTTPException(400, "Your current password is incorrect")
     password_error = password_policy_error(data.new_password)
@@ -261,10 +263,12 @@ async def change_password(
         raise HTTPException(422, "Choose a password different from your current one")
 
     account.password_hash = await run_in_threadpool(_hash_password, data.new_password)
+    await db.execute(delete(PasswordResetToken).where(PasswordResetToken.account_id == account.id))
     # Sign out every other device, then re-issue the current session.
     await db.execute(delete(LoginSession).where(LoginSession.account_id == account.id))
+    result = await _start_session(db, account, request, response, commit=False)
     await db.commit()
-    return await _start_session(db, account, request, response)
+    return result
 
 
 @router.post("/logout", status_code=204, dependencies=[Depends(protect_mutation)])
@@ -284,6 +288,7 @@ async def logout(
 async def forgot_password(
     data: ForgotPasswordRequest,
     db: AsyncSession = Depends(get_session),
+    background_tasks: BackgroundTasks = None,  # type: ignore[assignment]
 ) -> MessageResponse:
     email = data.email.strip().lower()
     if not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", email):
@@ -294,33 +299,39 @@ async def forgot_password(
     )
     if account:
         now = datetime.now(UTC)
-        await db.execute(
-            delete(PasswordResetToken).where(
-                (PasswordResetToken.account_id == account.id)
-                | (PasswordResetToken.expires_at <= now)
-            )
-        )
-        raw_token = secrets.token_urlsafe(32)
-        db.add(
-            PasswordResetToken(
-                token_hash=_token_hash(raw_token),
-                account_id=account.id,
-                expires_at=now + RESET_TOKEN_AGE,
-            )
-        )
-        await db.commit()
-
-        reset_url = f"{get_settings().frontend_url}/reset-password?token={quote(raw_token)}"
         try:
-            await send_password_reset_email(
-                to_email=account.email,
-                first_name=account.first_name,
-                reset_url=reset_url,
-                expires_minutes=int(RESET_TOKEN_AGE.total_seconds() // 60),
+            allowed = await asyncio.wait_for(
+                redis_cache.increment_rate_limit(
+                    f"rate_limit:password-reset:{account.id}", 1, RESET_EMAIL_COOLDOWN_SECONDS
+                ),
+                timeout=1.0,
             )
-        except Exception as exc:
-            logger.error("Failed to send password reset email: %s", exc)
-            raise HTTPException(503, "Unable to send reset email right now. Try again later.") from exc
+        except Exception:
+            logger.warning("Password reset cooldown backend unavailable", exc_info=True)
+            allowed = True
+        if allowed:
+            await db.execute(
+                delete(PasswordResetToken).where(
+                    (PasswordResetToken.account_id == account.id)
+                    | (PasswordResetToken.expires_at <= now)
+                )
+            )
+            raw_token = secrets.token_urlsafe(32)
+            db.add(
+                PasswordResetToken(
+                    token_hash=_token_hash(raw_token),
+                    account_id=account.id,
+                    expires_at=now + RESET_TOKEN_AGE,
+                )
+            )
+            await db.commit()
+            reset_url = f"{get_settings().frontend_url}/reset-password?token={quote(raw_token)}"
+            (background_tasks or BackgroundTasks()).add_task(
+                _deliver_password_reset_email,
+                account.email,
+                account.first_name,
+                reset_url,
+            )
 
     return MessageResponse(
         message="If an account exists for that email, a password reset link has been sent."
@@ -337,25 +348,41 @@ async def reset_password(
         raise HTTPException(422, password_error)
 
     now = datetime.now(UTC)
-    reset_record = await db.scalar(
-        select(PasswordResetToken).where(
+    claimed = await db.execute(
+        update(PasswordResetToken)
+        .where(
             PasswordResetToken.token_hash == _token_hash(data.token.strip()),
             PasswordResetToken.expires_at > now,
             PasswordResetToken.used_at.is_(None),
         )
+        .values(used_at=now)
+        .returning(PasswordResetToken.account_id)
     )
-    if not reset_record:
+    account_id = claimed.scalar_one_or_none()
+    if not account_id:
         raise HTTPException(400, "This reset link is invalid or has expired")
 
     account = await db.scalar(
-        select(Account).where(Account.id == reset_record.account_id, Account.is_active.is_(True))
+        select(Account).where(Account.id == account_id, Account.is_active.is_(True))
     )
     if not account:
         raise HTTPException(400, "This reset link is invalid or has expired")
 
     account.password_hash = await run_in_threadpool(_hash_password, data.password)
-    reset_record.used_at = now
+    await db.execute(delete(PasswordResetToken).where(PasswordResetToken.account_id == account.id))
     await db.execute(delete(LoginSession).where(LoginSession.account_id == account.id))
     await db.commit()
 
     return MessageResponse(message="Your password has been reset. You can now sign in.")
+
+
+async def _deliver_password_reset_email(to_email: str, first_name: str, reset_url: str) -> None:
+    try:
+        await send_password_reset_email(
+            to_email=to_email,
+            first_name=first_name,
+            reset_url=reset_url,
+            expires_minutes=int(RESET_TOKEN_AGE.total_seconds() // 60),
+        )
+    except Exception:
+        logger.exception("Failed to send password reset email")

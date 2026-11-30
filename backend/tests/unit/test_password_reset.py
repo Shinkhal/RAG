@@ -2,7 +2,7 @@ from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from fastapi import HTTPException
+from fastapi import BackgroundTasks, HTTPException
 
 from app.api.auth import (
     ForgotPasswordRequest,
@@ -29,7 +29,7 @@ async def test_forgot_password_unknown_email_returns_generic_message():
 
 
 @pytest.mark.asyncio
-async def test_forgot_password_sends_email_with_reset_link():
+async def test_forgot_password_schedules_email_with_reset_link():
     account = Account(
         id="acc-1",
         first_name="Jane",
@@ -42,19 +42,24 @@ async def test_forgot_password_sends_email_with_reset_link():
     db.scalar.return_value = account
     db.add = MagicMock()
 
-    with patch("app.api.auth.send_password_reset_email", new_callable=AsyncMock) as mock_send:
-        res = await forgot_password(ForgotPasswordRequest(email="Jane@Example.com"), db=db)
+    background_tasks = BackgroundTasks()
+    with (
+        patch("app.api.auth.send_password_reset_email", new_callable=AsyncMock) as mock_send,
+        patch("app.api.auth.redis_cache.increment_rate_limit", new_callable=AsyncMock, return_value=True),
+    ):
+        res = await forgot_password(
+            ForgotPasswordRequest(email="Jane@Example.com"),
+            db=db,
+            background_tasks=background_tasks,
+        )
 
     assert "If an account exists" in res.message
     db.add.assert_called_once()
     added_token = db.add.call_args[0][0]
     assert isinstance(added_token, PasswordResetToken)
     assert added_token.account_id == "acc-1"
-    mock_send.assert_awaited_once()
-    call_kwargs = mock_send.await_args.kwargs
-    assert call_kwargs["to_email"] == "jane@example.com"
-    assert call_kwargs["first_name"] == "Jane"
-    assert "/reset-password?token=" in call_kwargs["reset_url"]
+    assert len(background_tasks.tasks) == 1
+    mock_send.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -75,7 +80,10 @@ async def test_reset_password_updates_hash_and_marks_token_used():
         is_active=True,
     )
     db = AsyncMock()
-    db.scalar.side_effect = [reset_record, account]
+    claim_result = MagicMock()
+    claim_result.scalar_one_or_none.return_value = "acc-1"
+    db.execute.return_value = claim_result
+    db.scalar.return_value = account
 
     res = await reset_password(
         ResetPasswordRequest(token=raw_token, password="Newpassword8!"), db=db

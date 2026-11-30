@@ -25,7 +25,7 @@ MIGRATIONS_DIR = Path(__file__).resolve().parents[2] / "db" / "migrations"
 sync_engine = create_engine(
     make_url(DATABASE_URL).set(drivername="postgresql+psycopg"),
     poolclass=NullPool,
-    connect_args={"connect_timeout": CONNECT_TIMEOUT},
+    connect_args={"connect_timeout": CONNECT_TIMEOUT, "prepare_threshold": None},
 )
 
 # Async engine for the main application logic

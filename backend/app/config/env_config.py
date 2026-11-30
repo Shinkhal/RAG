@@ -351,6 +351,10 @@ class EnvSettings:
         return number("DEFAULT_TOP_K", 5)
 
     @property
+    def summary_context_chars(self) -> int:
+        return number("SUMMARY_CONTEXT_CHARS", 50000)
+
+    @property
     def min_retrieval_score(self) -> float:
         raw = optional("MIN_RETRIEVAL_SCORE", "0.5")
         return float(raw)
@@ -417,7 +421,11 @@ class EnvSettings:
 
     @property
     def cors_allowed_origins(self) -> list[str]:
-        return [origin.strip() for origin in optional("CORS_ALLOWED_ORIGINS").split(",") if origin.strip()]
+        return [
+            origin.strip()
+            for origin in optional("CORS_ALLOWED_ORIGINS").split(",")
+            if origin.strip()
+        ]
 
     @property
     def max_pdf_uploads_per_hour(self) -> int:
@@ -434,6 +442,11 @@ class EnvSettings:
     @property
     def rate_limit_window_seconds(self) -> int:
         return number("RATE_LIMIT_WINDOW_SECONDS", 60)
+
+    @property
+    def trust_proxy_headers(self) -> bool:
+        """Use X-Forwarded-For/X-Real-IP for client identity (behind a proxy only)."""
+        return optional("TRUST_PROXY_HEADERS", "false").lower() in {"1", "true", "yes", "on"}
 
     @property
     def enable_bm25(self) -> bool:

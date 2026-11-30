@@ -7,6 +7,7 @@ from starlette.requests import Request
 
 from app.clients.redis_cache import redis_cache
 from app.config.env_config import get_settings
+from app.utils.client_ip import client_ip
 from app.utils.logger import get_logger
 
 logger = get_logger("rate_limit")
@@ -21,7 +22,7 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         if request.url.path in self._exclude or request.url.path.startswith("/assets/"):
             return await call_next(request)
 
-        ip = request.client.host if request.client else "unknown"
+        ip = client_ip(request)
         settings = get_settings()
 
         if request.url.path in {"/api/v1/auth/login", "/api/v1/auth/signup"}:
