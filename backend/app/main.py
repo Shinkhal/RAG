@@ -35,9 +35,11 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     try:
         CloudinaryConfig.initialize()
         if not await CloudinaryConfig.health_check():
-            if get_settings().app_env == "production":
-                raise Exception("Cloudinary health check failed during startup")
-            logger.warning("Cloudinary health check failed during startup")
+            # A transient provider quota or outage must not take the API down.
+            # Keep the service available for auth, workspace reads, and email;
+            # /health reports Cloudinary as degraded and uploads fail normally
+            # at their storage boundary until the provider recovers.
+            logger.warning("Cloudinary unavailable during startup; continuing in degraded mode")
 
         if not await redis_cache.health_check():
             if get_settings().is_production:
