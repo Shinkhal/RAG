@@ -88,6 +88,21 @@ def test_engine_disables_prepared_statement_cache() -> None:
     assert database.engine.url.query.get("prepared_statement_cache_size") == "0"
 
 
+def test_documented_supabase_url_normalizes_ssl_for_asyncpg() -> None:
+    documented_url = (
+        "postgresql://postgres.project:password@aws-0-region.pooler.supabase.com:6543/"
+        "postgres?sslmode=require"
+    )
+
+    async_url, connect_args = database._async_database_config(documented_url, 10)
+
+    assert async_url.drivername == "postgresql+asyncpg"
+    assert async_url.query["prepared_statement_cache_size"] == "0"
+    assert "sslmode" not in async_url.query
+    assert connect_args["ssl"] == "require"
+    assert connect_args["timeout"] == 10
+
+
 def test_check_connection_executes_select_one(monkeypatch: pytest.MonkeyPatch) -> None:
     statements: list[str] = []
 

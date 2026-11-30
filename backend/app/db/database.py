@@ -28,19 +28,36 @@ sync_engine = create_engine(
     connect_args={"connect_timeout": CONNECT_TIMEOUT, "prepare_threshold": None},
 )
 
+
+def _async_database_config(database_url: str, connect_timeout: int) -> tuple[object, dict[str, object]]:
+    """Translate libpq URL options into options accepted by asyncpg.
+
+    ``sslmode`` is a psycopg/libpq keyword.  Passing it through the URL to
+    asyncpg makes SQLAlchemy call ``asyncpg.connect(sslmode=...)``, which fails
+    before a connection is opened.  asyncpg uses ``ssl`` instead.
+    """
+    url = make_url(database_url).set(drivername="postgresql+asyncpg")
+    sslmode = url.query.get("sslmode")
+    if sslmode is not None:
+        url = url.difference_update_query(["sslmode"])
+
+    if "prepared_statement_cache_size" not in url.query:
+        url = url.update_query_dict({"prepared_statement_cache_size": "0"})
+
+    connect_args: dict[str, object] = {
+        "timeout": connect_timeout,
+        "statement_cache_size": 0,
+        "prepared_statement_cache_size": 0,
+    }
+    if sslmode is not None:
+        connect_args["ssl"] = False if sslmode == "disable" else sslmode
+    return url, connect_args
+
 # Async engine for the main application logic
 # Use NullPool for serverless/PgBouncer by default in test/dev environments
 USE_NULL_POOL = os.getenv("DATABASE_NULL_POOL", "true").lower() == "true"
 
-ASYNC_DATABASE_URL = make_url(DATABASE_URL).set(drivername="postgresql+asyncpg")
-if "prepared_statement_cache_size" not in ASYNC_DATABASE_URL.query:
-    ASYNC_DATABASE_URL = ASYNC_DATABASE_URL.update_query_dict({"prepared_statement_cache_size": "0"})
-
-async_connect_args = {
-    "timeout": CONNECT_TIMEOUT,
-    "statement_cache_size": 0,
-    "prepared_statement_cache_size": 0,
-}
+ASYNC_DATABASE_URL, async_connect_args = _async_database_config(DATABASE_URL, CONNECT_TIMEOUT)
 
 if USE_NULL_POOL:
     engine = create_async_engine(
