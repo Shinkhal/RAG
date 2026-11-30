@@ -493,7 +493,15 @@ class EnvSettings:
 
     @property
     def resend_api_key(self) -> str:
-        return optional("RESEND_API_KEY")
+        explicit_key = optional("RESEND_API_KEY")
+        if explicit_key:
+            return explicit_key
+        # Backward-compatible with the existing Render configuration: Resend's
+        # SMTP password is its API key, so reuse it for HTTPS delivery when the
+        # configured SMTP host is Resend.
+        if optional("SMTP_HOST").strip().lower() == "smtp.resend.com":
+            return optional("SMTP_PASSWORD")
+        return ""
 
     @property
     def smtp_host(self) -> str:

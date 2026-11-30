@@ -1,4 +1,5 @@
 import asyncio
+import time
 
 from app.config.env_config import GetEnv
 from app.utils.logger import logger
@@ -7,6 +8,8 @@ from app.utils.logger import logger
 class CloudinaryConfig:
     _initialized: bool = False
     _health_status: bool = False
+    _last_health_check_at: float = 0.0
+    _health_check_ttl_seconds: float = 60.0
 
     @classmethod
     def initialize(cls):
@@ -27,6 +30,9 @@ class CloudinaryConfig:
 
     @classmethod
     async def health_check(cls) -> bool:
+        now = time.monotonic()
+        if now - cls._last_health_check_at < cls._health_check_ttl_seconds:
+            return cls._health_status
         try:
             import cloudinary.api
 
@@ -39,10 +45,12 @@ class CloudinaryConfig:
                 asyncio.to_thread(cloudinary.api.ping, timeout=5), timeout=6
             )
             cls._health_status = True
+            cls._last_health_check_at = now
             return True
         except Exception as e:
             logger.error(f"Cloudinary health check failed: {e}")
             cls._health_status = False
+            cls._last_health_check_at = now
             return False
 
     @classmethod

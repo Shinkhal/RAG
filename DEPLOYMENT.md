@@ -170,7 +170,9 @@ REVOKE ALL ON ALL TABLES IN SCHEMA public FROM anon, authenticated;
 ## Email on Render
 
 Set `RESEND_API_KEY` to your Resend API key to send all templated mail over
-HTTPS. This takes precedence over SMTP. Keep `SMTP_FROM_EMAIL` set to an
+HTTPS. If you already store the Resend API key as `SMTP_PASSWORD`, the app
+reuses it automatically when `SMTP_HOST=smtp.resend.com`; no rename is required.
+Keep `SMTP_FROM_EMAIL` set to an
 address on your verified Resend domain and `FRONTEND_URL` set to your public
 frontend origin for password reset links. Resend uses the same API key as its
 SMTP password; configure it in Render secrets, never in source control.

@@ -11,6 +11,15 @@ async def send_welcome_email(to, name, url):
     return await deliver_templated_email(to, "Welcome", "welcome", {"first_name": name, "workspace_url": url}, job_id="test-job")
 
 
+def test_resend_key_reuses_existing_smtp_password(monkeypatch):
+    from app.config.env_config import EnvSettings
+
+    monkeypatch.delenv("RESEND_API_KEY", raising=False)
+    monkeypatch.setenv("SMTP_HOST", "smtp.resend.com")
+    monkeypatch.setenv("SMTP_PASSWORD", "re_test_key")
+    assert EnvSettings().resend_api_key == "re_test_key"
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize('status', [200, 403, 429, 500])
 async def test_resend_transport_and_failures(status):
