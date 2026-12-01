@@ -119,7 +119,9 @@ def _get_cross_encoder():
 
 
 def _tokenize_words(text: str, minimum_length: int = 1) -> list[str]:
-    return [token for token in re.findall(r"[a-z0-9]+", text.lower()) if len(token) >= minimum_length]
+    return [
+        token for token in re.findall(r"[a-z0-9]+", text.lower()) if len(token) >= minimum_length
+    ]
 
 
 def _signal_words(text: str) -> set[str]:
@@ -225,8 +227,7 @@ def _bm25_score(query: str, chunks: list[tuple[dict[str, Any], float]]) -> list[
 
 
 def _reciprocal_rank_fusion(
-    *rankings: list[tuple[Any, float]],
-    k: int = 60
+    *rankings: list[tuple[Any, float]], k: int = 60
 ) -> list[tuple[Any, float]]:
     """
     Combine multiple rankings using Reciprocal Rank Fusion.
@@ -269,9 +270,7 @@ async def get_parent_context(
     start_idx = max(0, chunk_idx - context_window)
     end_idx = chunk_idx + context_window
 
-    chunks = await repo.get_chunks_by_idx_range(
-        document_id, user_id, start_idx, end_idx
-    )
+    chunks = await repo.get_chunks_by_idx_range(document_id, user_id, start_idx, end_idx)
 
     # Sort by chunk_idx and concatenate
     sorted_chunks = sorted(chunks, key=lambda c: c.chunk_idx)
@@ -292,13 +291,15 @@ async def retrieve_chunks(
     min_keyword_matches: int | None = None,
 ) -> RetrievalResult:
     from app.config.env_config import get_settings
+    from app.services.runtime_settings import get_feature_flags
 
     settings = get_settings()
+    flags = await get_feature_flags()
 
     if use_bm25 is None:
-        use_bm25 = settings.enable_bm25
+        use_bm25 = flags["enable_bm25"]
     if use_reranking is None:
-        use_reranking = settings.enable_reranking
+        use_reranking = flags["enable_reranking"]
     if topic_threshold is None:
         topic_threshold = settings.topic_threshold
     if min_keyword_matches is None:
@@ -307,7 +308,7 @@ async def retrieve_chunks(
     # Keep the student's original wording for lexical search, reranking, and
     # confidence. Rewriting is only used to make the embedding query broader.
     embedding_query = query
-    if settings.enable_query_rewriting:
+    if flags["enable_query_rewriting"]:
         try:
             embedding_query = await rewrite_query(query)
         except Exception:
@@ -365,16 +366,20 @@ async def retrieve_chunks(
         )
         item["vector_score"] = float(raw_score)
         vector_ranking.append((item, combined_score))
-        debug_records.append({
-            "doc_id": chunk.document_id,
-            "chunk_idx": chunk.chunk_idx,
-            "raw_score": raw_score,
-            "keyword_boost": boost,
-            "final_score": final_score,
-            "topic_score": topic_score,
-            "combined_score": combined_score,
-            "filename": chunk.metadata_.get("filename") if isinstance(chunk.metadata_, dict) else None,
-        })
+        debug_records.append(
+            {
+                "doc_id": chunk.document_id,
+                "chunk_idx": chunk.chunk_idx,
+                "raw_score": raw_score,
+                "keyword_boost": boost,
+                "final_score": final_score,
+                "topic_score": topic_score,
+                "combined_score": combined_score,
+                "filename": chunk.metadata_.get("filename")
+                if isinstance(chunk.metadata_, dict)
+                else None,
+            }
+        )
 
     for chunk, lexical_score in lexical_results:
         key = (chunk.document_id, chunk.chunk_idx)
@@ -422,13 +427,13 @@ async def retrieve_chunks(
             model = await asyncio.to_thread(_get_cross_encoder)
 
             # Prepare pairs for reranking
-            pairs = [(query, c["content"]) for c, _ in scored[:top_k * 2]]
+            pairs = [(query, c["content"]) for c, _ in scored[: top_k * 2]]
 
             # Get reranking scores
             rerank_scores = await asyncio.to_thread(model.predict, pairs)
 
             # Combine with RRF scores
-            reranked = list(zip(scored[:top_k * 2], rerank_scores))
+            reranked = list(zip(scored[: top_k * 2], rerank_scores))
             reranked.sort(key=lambda pair: float(pair[1]), reverse=True)
             scored = [item_score for item_score, _ in reranked] + scored[top_k * 2 :]
         except Exception:
@@ -439,7 +444,7 @@ async def retrieve_chunks(
     top = unique_chunks[:top_k]
 
     # Enrich with parent context if enabled
-    if settings.enable_parent_context:
+    if flags["enable_parent_context"]:
         enriched = []
         for chunk_data, score in top:
             try:
@@ -448,7 +453,7 @@ async def retrieve_chunks(
                     chunk_data["doc_id"],
                     repo,
                     user_id,
-                    context_window=settings.parent_context_window
+                    context_window=settings.parent_context_window,
                 )
                 enriched.append(({**chunk_data, "parent_context": parent_text}, score))
             except Exception:
@@ -459,9 +464,8 @@ async def retrieve_chunks(
     top_vector_score = top[0][0].get("vector_score", 0.0) if top else 0.0
     top_topic_overlap = _topic_overlap(top_content, query_words)
     top_lexical_score = top[0][0].get("lexical_score", 0.0) if top else 0.0
-    strong_lexical_signal = (
-        top_lexical_score > 0
-        or _has_strong_lexical_signal(top_content, query_words, min_keyword_matches)
+    strong_lexical_signal = top_lexical_score > 0 or _has_strong_lexical_signal(
+        top_content, query_words, min_keyword_matches
     )
     # Trust high vector scores even when topic overlap is low —
     # prevents false "not enough info" when the embedding match is strong

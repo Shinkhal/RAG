@@ -108,6 +108,7 @@ app = FastAPI(
                 "/signup",
                 "/forgot-password",
                 "/reset-password",
+                "/admin",
             ],
         ),
         Middleware(RequestLoggingMiddleware),
@@ -161,6 +162,13 @@ app.mount(
     "/assets", StaticFiles(directory=web_dir / "assets", check_dir=False), name="workspace-assets"
 )
 
+admin_web_dir = Path(__file__).resolve().parents[2] / "admin" / "dist"
+app.mount(
+    "/admin/assets",
+    StaticFiles(directory=admin_web_dir / "assets", check_dir=False),
+    name="admin-assets",
+)
+
 
 @app.get("/login", include_in_schema=False)
 @app.get("/signup", include_in_schema=False)
@@ -182,6 +190,31 @@ async def workspace():
                 "default-src 'self'; object-src 'none'; base-uri 'none'; "
                 "frame-ancestors 'none'; form-action 'self'"
             ),
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+@app.get("/admin", include_in_schema=False)
+@app.get("/admin/{path:path}", include_in_schema=False)
+async def admin_portal():
+    index = admin_web_dir / "index.html"
+    if not index.is_file():
+        return JSONResponse(
+            status_code=503,
+            content={"detail": "Build the admin portal with npm ci and npm run build in admin/."},
+        )
+    return FileResponse(
+        index,
+        headers={
+            "Content-Security-Policy": (
+                "default-src 'self'; script-src 'self'; "
+                # Ant Design injects runtime rules through inline <style> tags.
+                "style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+                "font-src 'self' data:; connect-src 'self'; object-src 'none'; "
+                "base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
+            ),
+            "X-Robots-Tag": "noindex, nofollow, noarchive",
             "Cache-Control": "no-store",
         },
     )

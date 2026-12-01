@@ -31,6 +31,7 @@ A standalone document Q&A app built with FastAPI. Create an account, organize do
 
 - `backend/` FastAPI, retrieval, document ingestion, database migrations, and tests.
 - `frontend/` React and TypeScript workspace built with Vite. FastAPI serves the production build on the same origin as the API.
+- `admin/` Separate React/Vite administrator console, served by FastAPI at `/admin` after building.
 
 ## Quick Start
 
@@ -58,6 +59,11 @@ ENABLE_PARENT_CONTEXT=false    # Parent document context
 PARENT_CONTEXT_WINDOW=2        # Chunks before/after each result
 ```
 
+These flags can also be switched at runtime under **Settings** in the admin
+portal, so behaviour can change without editing env vars or redeploying. The
+database value wins over the env default until it is reset; environment variables
+remain the fallback and every change is written to the audit log.
+
 5. Start the app:
 
 ```bash
@@ -76,7 +82,8 @@ enable OCR to index scanned pages.
 Set `ENABLE_PDF_OCR=true` to OCR pages without text. This requires the Python
 packages in the dependency files and the Tesseract executable installed in the
 worker image; OCR’d and still-unreadable page numbers are included in document
-metadata.
+metadata. OCR can also be toggled at runtime from the admin portal instead of
+setting `ENABLE_PDF_OCR`.
 When changing `EMBEDDING_MODEL`, reindex existing documents; vector search filters
 out documents embedded with a different model until they are reindexed.
 
@@ -98,6 +105,31 @@ check `DATABASE_URL` and database/network availability; authenticated operations
 require a working database even when the development server can serve pages.
 
 For a single-port setup, run `npm ci` and `npm run build` from `frontend/`, then start FastAPI from `backend/`. FastAPI serves `frontend/dist/` at [http://127.0.0.1:8000/workspace](http://127.0.0.1:8000/workspace). Include the built frontend alongside the backend in your deployment.
+
+The admin portal has a separate install/build and runs in development on port
+5174 (`/admin/`), with `/api` proxied to FastAPI:
+
+```bash
+cd admin
+npm ci
+npm run dev
+```
+
+For production, build both `frontend/` and `admin/` before starting the backend,
+or use the root `Dockerfile`, which builds both apps and serves the portal at
+`/admin`. Create the initial admin account only after migrations have run:
+
+```bash
+cd backend
+python -m app.admin.create --email admin@example.com --name "Platform Admin" --role superadmin
+```
+
+The portal includes a live overview with 7/30/90-day usage, latency and persona
+charts, searchable user and persona directories, CSV exports, a filterable audit
+log of every privileged action, and a **Settings** page for runtime feature
+flags. Runtime changes are stored in `rag_app_settings` and reach every worker
+within about 10 seconds; infrastructure settings (database, Redis, SMTP, proxy
+trust) still require environment variables.
 
 Health check:
 

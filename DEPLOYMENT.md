@@ -45,27 +45,61 @@ single-origin FastAPI setup.
 
 ## 2. Backend container
 
-`backend/Dockerfile` builds a slim production image from
-`backend/requirements-prod.txt` (no torch / transformers / boto3). Build context is
-`backend/`.
+There are two Dockerfiles:
+
+| File | Context | Contents |
+| --- | --- | --- |
+| `backend/Dockerfile` | `backend/` | API only, no frontend builds |
+| `Dockerfile` | repository root | API + both Vite apps, served at `/workspace` and `/admin` |
+
+For the admin portal, use the root image so `/admin` is served on the same
+origin as `/api/v1/admin/*`:
+
+```bash
+# from the repository root
+docker build -t rag-api .
+docker run --rm -p 8000:8000 --env-file backend/.env rag-api
+curl http://127.0.0.1:8000/health
+```
+
+The backend-only image remains available for deployments that do not host the
+admin portal:
 
 ```bash
 cd backend
 docker build -t rag-api .
 docker run --rm -p 8000:8000 --env-file .env rag-api
-curl http://127.0.0.1:8000/health
 ```
 
-The image applies pending migrations on boot, then starts uvicorn on `$PORT`
-(default `8000`).
+Both images apply pending migrations on boot, then start uvicorn on `$PORT`
+(default `8000`). To run the portal locally, build both frontends
+(`npm ci && npm run build` from `frontend/` and `admin/`) before starting
+FastAPI. Create the first administrator from `backend/` after the database
+migration has run:
+
+```bash
+python -m app.admin.create --email admin@example.com --name "Platform Admin" --role superadmin
+```
+
+The command securely prompts for a password; no default account or bootstrap
+secret is created. Admin sign-ins use a separate HttpOnly session cookie and
+are limited to five attempts per IP per minute.
+
+Once signed in, the portal's **Settings** page toggles the retrieval and
+ingestion feature flags (`ENABLE_BM25`, `ENABLE_RERANKING`,
+`ENABLE_QUERY_REWRITING`, `ENABLE_PARENT_CONTEXT`, `ENABLE_PDF_OCR`) without a
+redeploy. Overrides are stored in the `rag_app_settings` table and reach every
+worker within about 10 seconds; env vars stay as the fallback and a reset
+restores them. The Settings page requires the `superadmin` role and every change
+is audited.
 
 Pick one host:
 
 | Host | Notes |
 | --- | --- |
-| **Hugging Face Spaces** (Docker, free) | 2 vCPU / 16 GB RAM. Put the contents of `backend/` at the Space repo root, add `README.md` front-matter `sdk: docker` and `app_port: 8000`, set secrets in the Space settings. Free Spaces sleep after ~48 h idle. |
-| **Cloud Run** (free tier) | `gcloud run deploy rag-api --source backend --region <region> --memory 2Gi --cpu 1 --allow-unauthenticated --set-env-vars APP_ENV=production` (add the rest of the env vars via `--set-secrets` or the console). The container follows `$PORT`, which Cloud Run injects. Set `--min-instances 1` to keep the in-process ingest worker running. |
-| **Oracle Cloud Always Free** | 4 OCPU / 24 GB ARM. Run the container with `docker run -d --restart unless-stopped --env-file .env -p 8000:8000 rag-api` behind Caddy/nginx for TLS. No sleeping. |
+| **Hugging Face Spaces** (Docker, free) | 2 vCPU / 16 GB RAM. For the full admin-enabled image, put the repository root at the Space root and keep `Dockerfile` there; alternatively put `backend/` at the root and use `backend/Dockerfile` (no admin portal). Add `README.md` front-matter `sdk: docker` and `app_port: 8000`, set secrets in the Space settings. Free Spaces sleep after ~48 h idle. |
+| **Cloud Run** (free tier) | Use `gcloud run deploy rag-api --source . --region <region> --memory 2Gi --cpu 1 --allow-unauthenticated --set-env-vars APP_ENV=production` to build the root Dockerfile and include `/admin`. Use `--source backend` only for the backend-only image. Add the rest of the env vars via `--set-secrets` or the console. Set `--min-instances 1` to keep the in-process ingest worker running. |
+| **Oracle Cloud Always Free** | 4 OCPU / 24 GB ARM. Run the container with `docker run -d --restart unless-stopped --env-file backend/.env -p 8000:8000 rag-api` behind Caddy/nginx for TLS. No sleeping. |
 
 Sizing notes:
 

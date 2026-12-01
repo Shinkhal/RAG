@@ -1,11 +1,11 @@
-from fastapi import APIRouter, Depends, Header, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.clients.redis_cache import redis_cache
 from app.db import get_session
 from app.db.models import Persona
 from app.repositories.supabase_repo import SupabaseRepo
-from app.schemas.persona import PersonaCreateRequest, PersonaResponse, PersonaUpdateRequest
+from app.schemas.persona import PersonaResponse
 from app.utils.logger import logger
 
 router = APIRouter()
@@ -65,77 +65,3 @@ async def get_persona(
     response = _to_response(persona)
     await redis_cache.cache_persona(persona_id, response.model_dump(mode="json"))
     return response
-
-
-@router.post("/admin/personas", response_model=PersonaResponse, status_code=status.HTTP_201_CREATED)
-async def create_persona(
-    request: PersonaCreateRequest,
-    x_admin_id: str | None = Header(default="admin"),
-    session: AsyncSession = Depends(get_session),
-) -> PersonaResponse:
-    repo = SupabaseRepo(session)
-    existing = await repo.get_persona(request.persona_id, include_inactive=True)
-    if existing:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT, detail="Persona ID already exists"
-        )
-
-    persona = Persona(
-        persona_id=request.persona_id,
-        name=request.name,
-        description=request.description,
-        style_config=request.style_config.model_dump(),
-        intensity=request.intensity,
-        sample_responses=request.sample_responses,
-        is_active=request.is_active,
-        is_system=False,
-        created_by=x_admin_id,
-        version=request.version,
-    )
-    created = await repo.create_persona(persona)
-
-    # invalidate cached lists so the new persona shows up
-    await redis_cache.invalidate_all_personas()
-    return _to_response(created)
-
-
-@router.put("/admin/personas/{persona_id}", response_model=PersonaResponse)
-async def update_persona(
-    persona_id: str,
-    request: PersonaUpdateRequest,
-    session: AsyncSession = Depends(get_session),
-) -> PersonaResponse:
-    repo = SupabaseRepo(session)
-    updated = await repo.update_persona(
-        persona_id,
-        name=request.name,
-        description=request.description,
-        style_config=request.style_config.model_dump() if request.style_config else None,
-        intensity=request.intensity,
-        sample_responses=request.sample_responses,
-        is_active=request.is_active,
-        version=request.version,
-    )
-    if not updated:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Persona not found")
-
-    # invalidate stale individual + list caches
-    await redis_cache.delete_cached_persona(persona_id)
-    await redis_cache.invalidate_all_personas()
-    return _to_response(updated)
-
-
-@router.delete("/admin/personas/{persona_id}")
-async def delete_persona(
-    persona_id: str,
-    session: AsyncSession = Depends(get_session),
-) -> dict[str, bool]:
-    repo = SupabaseRepo(session)
-    deleted = await repo.delete_persona(persona_id)
-    if not deleted:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Persona not found")
-
-    # purge from cache
-    await redis_cache.delete_cached_persona(persona_id)
-    await redis_cache.invalidate_all_personas()
-    return {"deleted": True}

@@ -25,14 +25,22 @@ from app.services.email import (
 )
 from app.services.preferences import current_preferences
 from app.utils.logger import logger
-from app.utils.passwords import PASSWORD_MAX_LENGTH, password_policy_error
+from app.utils.passwords import (
+    PASSWORD_MAX_LENGTH,
+    password_policy_error,
+)
+from app.utils.passwords import (
+    hash_password as _hash_password,
+)
+from app.utils.passwords import (
+    verify_password as _verify_password,
+)
 
 router = APIRouter()
 SESSION_AGE = timedelta(days=7)
 RESET_TOKEN_AGE = timedelta(minutes=30)
 RESET_EMAIL_COOLDOWN_SECONDS = 300
-HASH_ITERATIONS = 600_000
-DUMMY_HASH = f"pbkdf2_sha256${HASH_ITERATIONS}${'00' * 16}${'00' * 32}"
+DUMMY_HASH = f"pbkdf2_sha256$600000${'00' * 16}${'00' * 32}"
 
 
 class LoginCredentials(BaseModel):
@@ -91,25 +99,6 @@ def _cookie_name() -> str:
 
 def _token_hash(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
-
-
-def _hash_password(password: str) -> str:
-    salt = secrets.token_bytes(16)
-    digest = hashlib.pbkdf2_hmac("sha256", password.encode(), salt, HASH_ITERATIONS).hex()
-    return f"pbkdf2_sha256${HASH_ITERATIONS}${salt.hex()}${digest}"
-
-
-def _verify_password(password: str, stored_hash: str) -> bool:
-    try:
-        algorithm, iterations_str, salt_hex, expected_hex = stored_hash.split("$", 3)
-        if algorithm != "pbkdf2_sha256":
-            return False
-        iterations = int(iterations_str)
-        salt = bytes.fromhex(salt_hex)
-    except ValueError:
-        return False
-    actual_hex = hashlib.pbkdf2_hmac("sha256", password.encode(), salt, iterations).hex()
-    return secrets.compare_digest(actual_hex, expected_hex)
 
 
 def _to_account_response(account: Account) -> AccountResponse:

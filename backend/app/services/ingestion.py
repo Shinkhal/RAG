@@ -5,7 +5,6 @@ from typing import Any
 
 from app.clients.cloudinary_storage import cloudinary_storage_client
 from app.clients.gemini import gemini_client
-from app.config.env_config import get_settings
 from app.repositories.supabase_repo import ChunkRecord, SupabaseRepo
 from app.services.chunking import (
     ExtractedPage,
@@ -17,6 +16,7 @@ from app.services.chunking import (
     normalize_document_text,
     sliding_window_chunks,
 )
+from app.services.runtime_settings import get_feature_flags
 from app.utils.logger import logger
 
 
@@ -55,6 +55,7 @@ async def process_ingest_job(
 ) -> IngestProcessingResult:
     metadata = metadata or {}
     extraction_report = None
+    feature_flags = await get_feature_flags()
 
     created_storage = storage_metadata is None
     if created_storage:
@@ -70,9 +71,7 @@ async def process_ingest_job(
         if content_type == "application/pdf" or (
             filename and filename.rsplit(".", 1)[-1].lower() == "pdf"
         ):
-            report = extract_pdf_with_report(
-                file_data, enable_ocr=get_settings().enable_pdf_ocr
-            )
+            report = extract_pdf_with_report(file_data, enable_ocr=feature_flags["enable_pdf_ocr"])
             pages = report.pages
             extraction_report = {
                 "page_count": report.page_count,
@@ -120,11 +119,7 @@ async def process_ingest_job(
         else:
             raw_text = extract_text(file_data, content_type=content_type, filename=filename)
             text = normalize_document_text(raw_text)
-            chunks = [
-                chunk
-                for chunk in sliding_window_chunks(text)
-                if is_informative_text(chunk)
-            ]
+            chunks = [chunk for chunk in sliding_window_chunks(text) if is_informative_text(chunk)]
             total_chunks = len(chunks)
             if not chunks:
                 raise ValueError("No indexable text was found in the document.")
@@ -190,9 +185,7 @@ async def process_ingest_job(
         try:
             await redis_cache.set_document_context(document_id, context)
         except Exception:
-            logger.warning(
-                "Failed to cache document context for %s", document_id, exc_info=True
-            )
+            logger.warning("Failed to cache document context for %s", document_id, exc_info=True)
     except Exception:
         if created_storage:
             with suppress(Exception):
